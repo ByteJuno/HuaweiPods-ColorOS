@@ -7,6 +7,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.drawable.Drawable
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.util.AttributeSet
@@ -19,16 +20,22 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ProgressBar
 import android.widget.TextView
+import java.io.File
 import java.lang.ref.WeakReference
 import java.util.Collections
 import java.util.WeakHashMap
 import java.util.concurrent.ArrayBlockingQueue
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
+import moe.chenxy.huaweipods.BuildConfig
+import moe.chenxy.huaweipods.R
 import moe.chenxy.huaweipods.config.DeviceRoutePrefs
 import moe.chenxy.huaweipods.config.PodImagePrefs
+import moe.chenxy.huaweipods.config.PodImageResource
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
 import moe.chenxy.huaweipods.pods.isSupported
+import moe.chenxy.huaweipods.utils.ModuleResourceResolver
 import moe.chenxy.huaweipods.utils.PodImageLoader
 
 /** Verified against My Devices 17.25.10. Unknown host shapes retain their native rendering. */
@@ -41,6 +48,8 @@ object ColorOsDeviceSpaceHook : HookContext() {
     private const val CONVERTER = "com.oplus.mydevices.quickapp.data.QuickCardDeviceDataConverter"
     private const val DATA = "com.oplus.mydevices.domain.entities.cards.QuickCardDeviceData"
     private const val DEVICE = "com.oplus.mydevices.domain.ports.device.IDevice"
+    private const val DEVICE_ICON_CONVERTER = "com.heytap.mydevices.core.converter.product.DeviceIconConverter"
+    private const val FILE_PROVIDER = "androidx.core.content.FileProvider"
     private const val DETAIL_ACTIVITY = "com.oplus.mydevices.bluetooth.PluginPanelHostActivity"
 private const val HOME_CARD_BATTERY = "com.oplus.mydevices.quickapp.homecard.view.BatteryLottieView"
 private const val HOME_CARD = "com.oplus.mydevices.deviceui.devicecard.view.homecard.HomeCardView"
@@ -53,6 +62,9 @@ private val LOW_BATTERY_COLOR = 0xFFFF5252.toInt()
 
     private val main = Handler(Looper.getMainLooper())
     private val requests = DeviceSpaceImageRequests<ImageView>()
+    private val widgetIconCache = ColorOsWidgetIconCache()
+    private val hostAuthorityResolver = ColorOsHostQuickAppAuthorityResolver()
+    private val pendingIconSeeds = ConcurrentHashMap.newKeySet<String>()
     private val images = WeakHashMap<ImageView, OriginalImage>()
     private val cards = WeakHashMap<View, WeakReference<ImageView>>()
     private val scheduled = Collections.newSetFromMap(WeakHashMap<View, Boolean>())
@@ -102,6 +114,15 @@ private val LOW_BATTERY_COLOR = 0xFFFF5252.toInt()
         runCatching { hookHomeImages() }
             .onSuccess { Log.i(TAG, "Device Space home image hook installed") }
             .onFailure { Log.w(TAG, "Unknown home card shape; retaining stock images", it) }
+        runCatching { hookQuickCardIconUri() }
+            .onSuccess { Log.i(TAG, "QuickCard icon URI hook installed") }
+            .onFailure { Log.w(TAG, "QuickCard icon URI hook unavailable", it) }
+        runCatching { hookDeviceIconConverter() }
+            .onSuccess { Log.i(TAG, "DeviceIconConverter hook installed") }
+            .onFailure { Log.w(TAG, "DeviceIconConverter hook unavailable", it) }
+        runCatching { hookFileProviderRedirect() }
+            .onSuccess { Log.i(TAG, "FileProvider redirect hook installed") }
+            .onFailure { Log.w(TAG, "FileProvider redirect hook unavailable", it) }
         runCatching { hookDetailImages() }
             .onSuccess { Log.i(TAG, "Device Space detail image hook installed") }
             .onFailure { Log.w(TAG, "Unknown detail card shape; retaining stock images", it) }
@@ -275,7 +296,8 @@ private val LOW_BATTERY_COLOR = 0xFFFF5252.toInt()
                 }
                 val data = result ?: return@runCatching
                 val title = getObjectField(data, "name") as? String ?: return@runCatching
-                val uri = imageUri(address, route)
+                val observedIcon = runCatching { getObjectField(data, "icon") as? String }.getOrNull()
+                val uri = widgetIconUri(app, address, route, observedHostUri = observedIcon)
                 setObjectField(data, "icon", uri)
                 setObjectField(data, "originalIconUri", uri)
                 setObjectField(data, "name", deviceSpaceCardTitle(title, route))
@@ -884,16 +906,222 @@ private val LOW_BATTERY_COLOR = 0xFFFF5252.toInt()
     }
 
     @SuppressLint("MissingPermission")
-    private fun routeFor(context: Context, address: String): HuaweiDeviceRoute? {
+    private fun routeFor(context: Context, address: String, fallbackName: String? = null): HuaweiDeviceRoute? {
         if (!android.bluetooth.BluetoothAdapter.checkBluetoothAddress(address)) return null
+        val activePrefs = runCatching { prefs }.getOrNull() ?: return null
         // 名字只是辅助：宿主没有 BLUETOOTH_CONNECT 时 getRemoteDevice(...).name 会抛异常，
         // 之前整条 routeFor 因此返回 null，卡片图就退回宿主原生图。
         val rawName = runCatching {
             context.getSystemService(BluetoothManager::class.java)?.adapter
                 ?.getRemoteDevice(address)?.name
-        }.getOrNull()
-        return runCatching { DeviceRoutePrefs.resolve(prefs, address, rawName).takeIf { it.isSupported } }
+        }.getOrNull()?.takeIf { it.isNotBlank() } ?: fallbackName?.takeIf { it.isNotBlank() }
+        return runCatching { DeviceRoutePrefs.resolve(activePrefs, address, rawName).takeIf { it.isSupported } }
             .getOrNull()
+    }
+
+    internal fun widgetIconUriForAddress(
+        context: Context,
+        address: String,
+        fallbackName: String? = null,
+        observedHostUri: String? = null,
+    ): String? {
+        if (stopped) return null
+        val route = routeFor(context, address, fallbackName) ?: return null
+        return widgetIconUri(context, address, route, observedHostUri)
+    }
+
+    private fun widgetIconUri(
+        context: Context,
+        address: String,
+        route: HuaweiDeviceRoute,
+        observedHostUri: String? = null,
+    ): String {
+        val (fileName, seededFile) = seedWidgetIconFile(context, address, route, allowSyncIpc = false)
+        if (seededFile != null) {
+            val hostAuthority = hostAuthorityResolver.resolve(context, observedHostUri, PodImagePrefs.AUTHORITY)
+            if (hostAuthority != null) {
+                return ColorOsWidgetIconSpec.buildHostQuickAppUri(hostAuthority, fileName)
+            }
+        }
+        return PodImagePrefs.widgetImageUri(address, route, fileName).toString()
+    }
+
+    private fun seedWidgetIconFile(
+        context: Context,
+        address: String,
+        route: HuaweiDeviceRoute,
+        allowSyncIpc: Boolean,
+    ): Pair<String, File?> {
+        val activePrefs = runCatching { prefs }.getOrNull()
+        val record = activePrefs?.let { runCatching { PodImagePrefs.find(it, address) }.getOrNull() }
+        val revisionTag = ColorOsWidgetIconSpec.revisionTag(BuildConfig.MODULE_BUILD_ID, record)
+        val fileName = ColorOsWidgetIconSpec.fileName(address, route, revisionTag)
+        val cacheDir = context.cacheDir ?: return fileName to null
+        val hasCustomOrCloud = !record?.boxImagePath.isNullOrBlank() || !record?.cloudBoxImagePath.isNullOrBlank()
+        val existing = widgetIconCache.existingFile(cacheDir, fileName)
+        if (existing != null && !widgetIconCache.shouldUpgradeFallback(fileName, hasCustomOrCloud)) {
+            return fileName to existing
+        }
+
+        val app = context.applicationContext ?: context
+        val seedTask = {
+            widgetIconCache.ensureSeeded(
+                cacheDir = cacheDir,
+                address = address,
+                route = route,
+                fileName = fileName,
+                hasCustomOrCloudImage = hasCustomOrCloud,
+                openPrimary = {
+                    val uri = PodImagePrefs.widgetImageUri(address, route, fileName)
+                    runCatching { app.contentResolver.openInputStream(uri) }.getOrNull()
+                },
+                openFallback = {
+                    runCatching {
+                        val drawable = PodImageLoader.modelFallbackResId(
+                            route, PodImageResource.BOX, R.drawable.img_box,
+                        )
+                        ModuleResourceResolver.resources(app)?.openRawResource(drawable)
+                    }.getOrNull()
+                },
+            )
+        }
+
+        if (allowSyncIpc || Looper.myLooper() != Looper.getMainLooper()) {
+            return fileName to seedTask()
+        }
+        if (!stopped && !worker.isShutdown && pendingIconSeeds.add(fileName)) {
+            val scheduled = runCatching {
+                worker.execute {
+                    try {
+                        if (!stopped) seedTask()
+                    } finally {
+                        pendingIconSeeds.remove(fileName)
+                    }
+                }
+            }.isSuccess
+            if (!scheduled) pendingIconSeeds.remove(fileName)
+        }
+        return fileName to existing
+    }
+
+    private fun hookQuickCardIconUri() {
+        val converter = findClass(CONVERTER)
+        val method = converter.declaredMethods.firstOrNull { candidate ->
+            candidate.name == "b" &&
+                candidate.parameterCount == 1 &&
+                candidate.returnType == String::class.java &&
+                candidate.parameterTypes[0].name.endsWith("IDevice")
+        } ?: error("QuickCardDeviceDataConverter.b(IDevice) not found")
+        method.isAccessible = true
+        hookAfter(method) {
+            runCatching {
+                val device = args.firstOrNull() ?: return@runCatching
+                val address = extractDeviceMac(device) ?: return@runCatching
+                val app = currentApplicationOrNull() ?: return@runCatching
+                val route = routeFor(app, address, extractDeviceName(device)) ?: return@runCatching
+                val current = result as? String
+                val uri = widgetIconUri(app, address, route, observedHostUri = current)
+                if (uri != current) {
+                    result = uri
+                }
+            }.onFailure { Log.w(TAG, "Unable to replace QuickCard icon URI", it) }
+        }
+    }
+
+    private fun hookDeviceIconConverter() {
+        val converter = findClass(DEVICE_ICON_CONVERTER)
+        val getIconFile = converter.declaredMethods.firstOrNull { candidate ->
+            candidate.name == "getIconFileByRawUri" &&
+                candidate.parameterCount == 1 &&
+                candidate.returnType == File::class.java
+        }
+        if (getIconFile != null) {
+            getIconFile.isAccessible = true
+            hookAfter(getIconFile) {
+                runCatching {
+                    val device = args.firstOrNull() ?: return@runCatching
+                    val address = extractDeviceMac(device) ?: return@runCatching
+                    val app = currentApplicationOrNull() ?: return@runCatching
+                    val route = routeFor(app, address, extractDeviceName(device)) ?: return@runCatching
+                    val (_, file) = seedWidgetIconFile(app, address, route, allowSyncIpc = true)
+                    if (file != null && file != result) {
+                        result = file
+                    }
+                }.onFailure { Log.w(TAG, "Unable to replace DeviceIconConverter file", it) }
+            }
+        } else {
+            Log.w(TAG, "DeviceIconConverter.getIconFileByRawUri unavailable")
+        }
+
+        val convertIconUri = converter.declaredMethods.firstOrNull { candidate ->
+            candidate.name == "convertIconUri" &&
+                candidate.parameterCount == 1 &&
+                candidate.returnType == String::class.java
+        }
+        if (convertIconUri != null) {
+            convertIconUri.isAccessible = true
+            hookAfter(convertIconUri) {
+                runCatching {
+                    val device = args.firstOrNull() ?: return@runCatching
+                    val address = extractDeviceMac(device) ?: return@runCatching
+                    val app = currentApplicationOrNull() ?: return@runCatching
+                    val route = routeFor(app, address, extractDeviceName(device)) ?: return@runCatching
+                    val current = result as? String
+                    val uri = widgetIconUri(app, address, route, observedHostUri = current)
+                    if (uri != current) {
+                        result = uri
+                    }
+                }.onFailure { Log.w(TAG, "Unable to replace DeviceIconConverter URI", it) }
+            }
+        } else {
+            Log.w(TAG, "DeviceIconConverter.convertIconUri unavailable")
+        }
+
+        check(getIconFile != null || convertIconUri != null) {
+            "No DeviceIconConverter methods available"
+        }
+    }
+
+    private fun hookFileProviderRedirect() {
+        val fileProvider = findClass(FILE_PROVIDER)
+        val method = fileProvider.declaredMethods.firstOrNull { candidate ->
+            candidate.name == "getUriForFile" &&
+                candidate.parameterCount == 3 &&
+                candidate.returnType == Uri::class.java &&
+                candidate.parameterTypes[2] == File::class.java
+        } ?: error("FileProvider.getUriForFile(Context, String, File) not found")
+        method.isAccessible = true
+        hookBefore(method) {
+            runCatching {
+                val file = args.getOrNull(2) as? File ?: return@runCatching
+                val parsed = ColorOsWidgetIconSpec.parseFileName(file.name) ?: return@runCatching
+                val app = currentApplicationOrNull()
+                val hostAuth = app?.let { hostAuthorityResolver.resolve(it, null, PodImagePrefs.AUTHORITY) }
+                val redirect = if (hostAuth != null && file.isFile && file.length() > 0L) {
+                    Uri.parse(ColorOsWidgetIconSpec.buildHostQuickAppUri(hostAuth, file.name))
+                } else {
+                    PodImagePrefs.widgetImageUri(parsed.address, parsed.route, file.name)
+                }
+                result = redirect
+            }
+        }
+    }
+
+    private fun extractDeviceMac(device: Any?): String? =
+        callStringGetter(device, "getMacAddress", "getAddress")
+
+    private fun extractDeviceName(device: Any?): String? =
+        callStringGetter(device, "getName", "getDeviceName")
+
+    private fun callStringGetter(target: Any?, vararg names: String): String? {
+        if (target == null) return null
+        for (name in names) {
+            val value = runCatching {
+                target.javaClass.getMethod(name).invoke(target) as? String
+            }.getOrNull()
+            if (!value.isNullOrBlank()) return value
+        }
+        return null
     }
 
     private fun imageUri(address: String, route: HuaweiDeviceRoute): String {
@@ -941,6 +1169,9 @@ private val LOW_BATTERY_COLOR = 0xFFFF5252.toInt()
         }
         if (!restored) Log.w(TAG, "Unable to restore Device Space images on main thread")
         requests.close()
+        widgetIconCache.clear()
+        hostAuthorityResolver.clear()
+        pendingIconSeeds.clear()
         worker.shutdownNow()
         if (!worker.awaitTermination(1_500L, TimeUnit.MILLISECONDS)) {
             Log.w(TAG, "Device Space image worker did not stop within 1.5s")

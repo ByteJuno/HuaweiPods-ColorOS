@@ -3,18 +3,22 @@ package moe.chenxy.huaweipods.config
 import android.content.ContentProvider
 import android.content.ContentValues
 import android.content.Context
+import android.content.pm.ApplicationInfo
 import android.database.Cursor
 import android.net.Uri
-import android.os.ParcelFileDescriptor
+import android.os.Binder
 import android.os.Bundle
-import moe.chenxy.huaweipods.HuaweiPodsApp
+import android.os.ParcelFileDescriptor
+import android.os.Process
 import moe.chenxy.huaweipods.BuildConfig
+import moe.chenxy.huaweipods.HuaweiPodsApp
 import moe.chenxy.huaweipods.R
-import moe.chenxy.huaweipods.utils.PodImageLoader
+import moe.chenxy.huaweipods.hook.ColorOsWidgetIconSpec
 import moe.chenxy.huaweipods.pods.HuaweiDeviceInfoRoutePolicy
 import moe.chenxy.huaweipods.smartaudio.OfficialImageIdentityBridge
 import moe.chenxy.huaweipods.smartaudio.SmartAudioImageCache
 import moe.chenxy.huaweipods.smartaudio.SmartAudioResourceIdentityPolicy
+import moe.chenxy.huaweipods.utils.PodImageLoader
 import java.io.File
 
 class PodImageProvider : ContentProvider() {
@@ -23,14 +27,18 @@ class PodImageProvider : ContentProvider() {
     override fun openFile(uri: Uri, mode: String): ParcelFileDescriptor? {
         if (mode != "r") throw SecurityException("Pod images are read-only")
         val context = context ?: return null
-        if (!PodImageProviderAccessPolicy.mayOpenImage(resolveCallingPackages(context))) {
-            throw SecurityException("Caller is not an active HuaweiPods image scope")
-        }
+        val callingPackages = resolveCallingPackages(context)
         if (uri.pathSegments.firstOrNull() == "device") {
+            if (!PodImageProviderAccessPolicy.mayOpenPresentationImage(callingPackages, isSystemCaller(context))) {
+                throw SecurityException("Caller is not permitted to open HuaweiPods presentation image")
+            }
             val request = PodPresentationImagePolicy.parse(uri.pathSegments) ?: return null
             return presentationImage(context, request)?.let {
                 ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY)
             }
+        }
+        if (!PodImageProviderAccessPolicy.mayOpenImage(callingPackages)) {
+            throw SecurityException("Caller is not an active HuaweiPods image scope")
         }
         val fileName = uri.lastPathSegment ?: return null
         val prefs = context.getSharedPreferences(ConfigManager.PREFS_NAME, Context.MODE_PRIVATE)
@@ -120,7 +128,23 @@ class PodImageProvider : ContentProvider() {
         }
     }
 
-    override fun getType(uri: Uri): String = "image/*"
+    override fun getType(uri: Uri): String {
+        val context = context ?: return "image/*"
+        if (uri.pathSegments.firstOrNull() == "device") {
+            val callingPackages = resolveCallingPackages(context)
+            if (!PodImageProviderAccessPolicy.mayOpenPresentationImage(callingPackages, isSystemCaller(context))) {
+                return "image/png"
+            }
+            val request = PodPresentationImagePolicy.parse(uri.pathSegments) ?: return "image/png"
+            val file = presentationImage(context, request) ?: return "image/png"
+            return runCatching {
+                val header = ByteArray(12)
+                val read = file.inputStream().use { it.read(header) }
+                ColorOsWidgetIconSpec.detectImageMimeType(header, read)
+            }.getOrDefault("image/png")
+        }
+        return "image/*"
+    }
 
     override fun query(
         uri: Uri,
@@ -148,8 +172,20 @@ class PodImageProvider : ContentProvider() {
 
     private fun resolveCallingPackages(context: Context): Set<String> = buildSet {
         runCatching { callingPackage }.getOrNull()?.let(::add)
-        context.packageManager.getPackagesForUid(android.os.Binder.getCallingUid())
+        context.packageManager.getPackagesForUid(Binder.getCallingUid())
             ?.forEach(::add)
+    }
+
+    private fun isSystemCaller(context: Context): Boolean {
+        val uid = Binder.getCallingUid()
+        if (uid == Process.SYSTEM_UID || uid == Process.myUid()) return true
+        val packages = context.packageManager.getPackagesForUid(uid) ?: return false
+        return packages.any { pkg ->
+            runCatching {
+                val flags = context.packageManager.getApplicationInfo(pkg, 0).flags
+                (flags and ApplicationInfo.FLAG_SYSTEM) != 0
+            }.getOrDefault(false)
+        }
     }
 
     companion object {

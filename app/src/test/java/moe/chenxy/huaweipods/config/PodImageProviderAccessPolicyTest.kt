@@ -45,4 +45,36 @@ class PodImageProviderAccessPolicyTest {
         assertFalse(PodImageProviderAccessPolicy.maySubmitOfficialImageIdentity("com.android.settings"))
         assertFalse(PodImageProviderAccessPolicy.maySubmitOfficialImageIdentity("com.example.thirdparty"))
     }
+
+    @Test
+    fun `presentation images allow launcher systemui and system uid while blocking untrusted apps`() {
+        listOf(
+            "com.android.launcher",
+            "com.android.systemui",
+            "com.coloros.assistantscreen",
+            "com.oplus.pantanal.ums",
+            "com.oplus.cardservice",
+            "com.heytap.quickapp",
+            "com.nearme.instant.platform",
+            "com.heytap.mydevices",
+        ).forEach { pkg ->
+            assertTrue(pkg, PodImageProviderAccessPolicy.mayOpenPresentationImage(listOf(pkg)))
+        }
+
+        assertTrue(
+            PodImageProviderAccessPolicy.mayOpenPresentationImage(
+                listOf("com.example.unknown"),
+                isSystemCaller = true,
+            ),
+        )
+        assertFalse(
+            PodImageProviderAccessPolicy.mayOpenPresentationImage(
+                listOf("com.example.thirdparty", null),
+                isSystemCaller = false,
+            ),
+        )
+        assertFalse(
+            PodImageProviderAccessPolicy.mayOpenPresentationImage(emptyList(), isSystemCaller = false),
+        )
+    }
 }

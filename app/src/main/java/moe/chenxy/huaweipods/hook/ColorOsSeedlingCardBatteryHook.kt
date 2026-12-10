@@ -1,5 +1,7 @@
 package moe.chenxy.huaweipods.hook
 
+import moe.chenxy.huaweipods.config.PodImagePrefs
+
 /**
  * 「我的设备」的 seedling 卡片数据注入。
  *
@@ -86,6 +88,34 @@ internal object ColorOsSeedlingCardBatteryHook : HookContext() {
                         }
                     }
                     if (changed) proceedWithArgs(*newArgs.toTypedArray())
+                }
+            }
+            hookConstructorAfter(constructor) {
+                runCatching {
+                    val card = instance ?: return@runCatching
+                    val currentIcon = runCatching { getObjectField(card, "icon") as? String }.getOrNull()
+                    if (ColorOsWidgetIconSpec.isModuleIconUri(currentIcon, PodImagePrefs.AUTHORITY)) {
+                        return@runCatching
+                    }
+                    val values = buildList {
+                        args.filterIsInstance<String>().forEach(::add)
+                        runCatching { getObjectField(card, "deviceId") as? String }.getOrNull()?.let(::add)
+                        runCatching { getObjectField(card, "primaryInfo") as? String }.getOrNull()?.let(::add)
+                    }
+                    val pod = colorOsPodForIdentity(
+                        pods = ColorOsPodBatteryStore.snapshot(), identities = values, names = values,
+                    ) ?: return@runCatching
+                    val app = currentApplicationOrNull() ?: return@runCatching
+                    val iconUri = ColorOsDeviceSpaceHook.widgetIconUriForAddress(
+                        context = app,
+                        address = pod.address,
+                        fallbackName = pod.name,
+                        observedHostUri = currentIcon,
+                    ) ?: return@runCatching
+                    if (iconUri != currentIcon) {
+                        setObjectField(card, "icon", iconUri)
+                        Log.d(TAG, "seedling card icon -> $iconUri address=${pod.address}")
+                    }
                 }
             }
         }

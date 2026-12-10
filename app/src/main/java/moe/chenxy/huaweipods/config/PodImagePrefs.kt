@@ -29,6 +29,7 @@ data class EarphonePref(
     val cloudLeftImagePath: String? = null,
     val cloudRightImagePath: String? = null,
     val lastConnectedAt: Long = System.currentTimeMillis(),
+    val imageRevision: Long = 0L,
 ) {
     fun imagePath(resource: PodImageResource): String? = when (resource) {
         PodImageResource.BOX -> boxImagePath
@@ -60,6 +61,19 @@ object PodImagePrefs {
         Uri.Builder().scheme("content").authority(AUTHORITY)
             .appendPath("device").appendPath(route.name).appendPath(address)
             .appendQueryParameter("v", "${BuildConfig.MODULE_BUILD_ID}-$revision").build()
+
+    fun widgetImageUri(
+        address: String,
+        route: moe.chenxy.huaweipods.pods.HuaweiDeviceRoute,
+        fileName: String,
+    ): Uri = Uri.Builder()
+        .scheme("content")
+        .authority(AUTHORITY)
+        .appendPath("device")
+        .appendPath(route.name)
+        .appendPath(address)
+        .appendPath(fileName)
+        .build()
     private const val PREF_KEY_EARPHONES = "earphone_prefs_json"
     private const val PREF_KEY_CLOUD_IDENTITIES = "cloud_image_identities_json"
     private const val IMAGE_DIR = "pod_images"
@@ -132,6 +146,7 @@ object PodImagePrefs {
             updated = updated.copy(
                 name = name.ifBlank { updated.name },
                 lastConnectedAt = System.currentTimeMillis(),
+                imageRevision = (existing?.imageRevision ?: 0L) + 1L,
             )
             listOf(updated) + current.filterNot { it.address.equals(address, ignoreCase = true) }
         }
@@ -158,6 +173,7 @@ object PodImagePrefs {
                 cloudLeftImagePath = imagePaths[PodImageResource.LEFT],
                 cloudRightImagePath = imagePaths[PodImageResource.RIGHT],
                 lastConnectedAt = System.currentTimeMillis(),
+                imageRevision = (existing?.imageRevision ?: 0L) + 1L,
             )
             listOf(updated) + current.filterNot { it.address.equals(address, ignoreCase = true) }
         }
@@ -234,6 +250,7 @@ object PodImagePrefs {
                         cloudLeftImagePath = imagePaths[PodImageResource.LEFT],
                         cloudRightImagePath = imagePaths[PodImageResource.RIGHT],
                         lastConnectedAt = System.currentTimeMillis(),
+                        imageRevision = (existing?.imageRevision ?: 0L) + 1L,
                     )
                     listOf(updated) + current.filterNot { it.address.equals(address, ignoreCase = true) }
                 }

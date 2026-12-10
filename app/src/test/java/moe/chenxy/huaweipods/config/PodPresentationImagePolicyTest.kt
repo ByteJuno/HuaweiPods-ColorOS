@@ -1,5 +1,6 @@
 package moe.chenxy.huaweipods.config
 
+import moe.chenxy.huaweipods.hook.ColorOsWidgetIconSpec
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
 import org.junit.Assert.*
 import org.junit.Test
@@ -22,6 +23,27 @@ class PodPresentationImagePolicyTest {
         assertEquals(HuaweiDeviceRoute.HUAWEI_FREECLIP, request.route)
         assertEquals(HuaweiDeviceRoute.HUAWEI_FREECLIP2,
             PodPresentationImagePolicy.parse(listOf("device", "HUAWEI_FREECLIP2", request.address))!!.route)
+    }
+
+    @Test fun `accepts 4-segment request only when seeded fileName matches route and address`() {
+        val validName = ColorOsWidgetIconSpec.fileName("AA:BB:CC:DD:EE:01", HuaweiDeviceRoute.HUAWEI_FREECLIP, "deadbeef")
+        val parsed = PodPresentationImagePolicy.parse(
+            listOf("device", "HUAWEI_FREECLIP", "aa:bb:cc:dd:ee:01", validName),
+        )
+        assertNotNull(parsed)
+        assertEquals("AA:BB:CC:DD:EE:01", parsed!!.address)
+        assertEquals(HuaweiDeviceRoute.HUAWEI_FREECLIP, parsed.route)
+
+        assertNull(
+            PodPresentationImagePolicy.parse(
+                listOf("device", "HUAWEI_FREECLIP2", "aa:bb:cc:dd:ee:01", validName),
+            ),
+        )
+        assertNull(
+            PodPresentationImagePolicy.parse(
+                listOf("device", "HUAWEI_FREECLIP", "aa:bb:cc:dd:ee:02", validName),
+            ),
+        )
     }
 
     @Test fun `rejects paths unknown models malformed addresses and extra segments`() {

@@ -1,6 +1,7 @@
 package moe.chenxy.huaweipods.config
 
 import java.util.Locale
+import moe.chenxy.huaweipods.hook.ColorOsWidgetIconSpec
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
 import moe.chenxy.huaweipods.pods.isSupported
 import moe.chenxy.huaweipods.pods.HuaweiDeviceInfoRoutePolicy
@@ -20,10 +21,17 @@ internal object PodPresentationImagePolicy {
     }
 
     fun parse(segments: List<String>): Request? {
-        if (segments.size != 3 || segments[0] != "device") return null
+        if (segments.size !in 3..4 || segments[0] != "device") return null
         val route = HuaweiDeviceRoute.entries.firstOrNull { it.name == segments[1] && it.isSupported }
             ?: return null
         if (!addressPattern.matches(segments[2])) return null
-        return Request(route, segments[2].uppercase(Locale.ROOT))
+        val address = segments[2].uppercase(Locale.ROOT)
+        if (segments.size == 4) {
+            val parsedFile = ColorOsWidgetIconSpec.parseFileName(segments[3]) ?: return null
+            if (parsedFile.route != route || !parsedFile.address.equals(address, ignoreCase = true)) {
+                return null
+            }
+        }
+        return Request(route, address)
     }
 }
