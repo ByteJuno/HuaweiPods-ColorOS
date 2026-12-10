@@ -1,5 +1,6 @@
 package moe.chenxy.huaweipods.hook
 
+import android.bluetooth.BluetoothDevice
 import moe.chenxy.huaweipods.coloros.colorOsLiveAlertChipText
 import moe.chenxy.huaweipods.coloros.shouldShowColorOsLiveAlert
 import moe.chenxy.huaweipods.coloros.shouldAcceptColorOsLiveAlertBatteryUpdate
@@ -13,10 +14,19 @@ class MiBluetoothToastAncPolicyTest {
     @Test
     fun colorOsAutoPopupRequiresAnUnlockedInteractiveFirstConnection() {
         assertTrue(shouldAttemptColorOsAutoPopup(true, false, true, false))
+        assertTrue(shouldAttemptColorOsAutoPopup(true, false, true, false, bottomPopupEnabled = false))
+        assertFalse(shouldAttemptColorOsAutoPopup(true, false, true, false, bottomPopupEnabled = true))
         assertFalse(shouldAttemptColorOsAutoPopup(false, false, true, false))
         assertFalse(shouldAttemptColorOsAutoPopup(true, true, true, false))
         assertFalse(shouldAttemptColorOsAutoPopup(true, false, false, false))
         assertFalse(shouldAttemptColorOsAutoPopup(true, false, true, true))
+    }
+
+    @Test
+    fun aclPopupTransportIgnoresLowEnergyEventsOnly() {
+        assertFalse(shouldHandleAclPopupTransport(BluetoothDevice.TRANSPORT_LE))
+        assertTrue(shouldHandleAclPopupTransport(BluetoothDevice.TRANSPORT_BREDR))
+        assertTrue(shouldHandleAclPopupTransport(BluetoothDevice.TRANSPORT_AUTO))
     }
 
     @Test
@@ -128,8 +138,17 @@ class MiBluetoothToastAncPolicyTest {
 
     @Test
     fun `case open popup is rate limited per device`() {
-        assertTrue(shouldShowColorOsCaseOpenPopup(lastCaseOpenPopupAt = null, now = 1_000L))
-        assertFalse(shouldShowColorOsCaseOpenPopup(lastCaseOpenPopupAt = 1_000L, now = 10_000L))
-        assertTrue(shouldShowColorOsCaseOpenPopup(lastCaseOpenPopupAt = 1_000L, now = 16_000L))
+        val firstPopupShownAt = 1_000L
+        assertTrue(shouldShowColorOsCaseOpenPopup(lastCaseOpenPopupAt = null, now = firstPopupShownAt))
+        assertFalse(
+            shouldShowColorOsCaseOpenPopup(
+                lastCaseOpenPopupAt = firstPopupShownAt,
+                now = firstPopupShownAt + 1_000L,
+            ),
+        )
+        assertTrue(shouldShowColorOsCaseOpenPopup(
+            lastCaseOpenPopupAt = firstPopupShownAt,
+            now = firstPopupShownAt + COLOR_OS_CASE_OPEN_POPUP_COOLDOWN_MS,
+        ))
     }
 }

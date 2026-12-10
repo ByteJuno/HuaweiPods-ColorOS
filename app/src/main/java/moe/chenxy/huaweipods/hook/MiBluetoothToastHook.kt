@@ -65,10 +65,15 @@ internal fun shouldAttemptColorOsAutoPopup(
     alreadyShownForConnection: Boolean,
     screenInteractive: Boolean,
     keyguardLocked: Boolean,
+    bottomPopupEnabled: Boolean = false,
 ): Boolean = isColorOsHost &&
     !alreadyShownForConnection &&
     screenInteractive &&
-    !keyguardLocked
+    !keyguardLocked &&
+    !bottomPopupEnabled
+
+internal fun shouldHandleAclPopupTransport(transport: Int): Boolean =
+    transport != BluetoothDevice.TRANSPORT_LE
 
 /**
  * 华为耳机只在充电盒开盖时上报盒电量：盒电量从“未上报”变为“已上报”即视为开盖。
@@ -148,6 +153,35 @@ object MiBluetoothToastHook : HookContext() {
             notificationManager.cancel("BTHeadset$address", 10003)
             notificationManager.cancel("HuaweiPodsPopup$address", 10004)
             activeNotificationAddresses.remove(address)
+        }
+
+        fun clearColorOsConnectionPopup(address: String, context: Context) {
+            if (address.isBlank()) return
+            liveConnectionCards.remove(address)
+            runCatching {
+                val notificationManager =
+                    context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                notificationManager.cancel("HuaweiPodsPopup$address", 10004)
+            }.onFailure {
+                Log.w("HuaweiPods", "Failed to cancel ColorOS connection popup", it)
+            }
+        }
+
+        fun clearAllColorOsConnectionPopups(context: Context) {
+            runCatching {
+                val notificationManager =
+                    context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                notificationManager.activeNotifications
+                    .filter { it.id == 10004 && it.tag?.startsWith("HuaweiPodsPopup") == true }
+                    .forEach { notificationManager.cancel(it.tag, it.id) }
+            }.onFailure {
+                Log.w("HuaweiPods", "Failed to scan ColorOS connection popups", it)
+            }
+        }
+
+        fun markOfficialPopupShown(address: String) {
+            officialPopupShownAddresses.add(address)
+            lastCaseOpenPopupAt[address] = android.os.SystemClock.elapsedRealtime()
         }
 
         fun clearConnectionPopupState(address: String) {
@@ -529,7 +563,12 @@ object MiBluetoothToastHook : HookContext() {
             batteryParams: BatteryParams,
             caseOpened: Boolean = false,
         ) {
-            if (address.isBlank() || !isColorOsHost || address in officialPopupShownAddresses) return
+            if (address.isBlank() || !isColorOsHost) return
+            if (ConfigManager.bottomPopupEnabled()) {
+                clearColorOsConnectionPopup(address, context)
+                return
+            }
+            if (address in officialPopupShownAddresses) return
             val bluetoothDevice = runCatching {
                 BluetoothAdapter.getDefaultAdapter()?.getRemoteDevice(address)
             }.getOrNull() ?: return
@@ -551,7 +590,7 @@ object MiBluetoothToastHook : HookContext() {
                     },
                 )
                 createPodsHeadsUpNotification(address, context, batteryParams)
-                officialPopupShownAddresses.add(address)
+                markOfficialPopupShown(address)
                 Log.i("HuaweiPods", "ColorOS popup host not scoped; used heads-up fallback")
                 return
             }
@@ -560,10 +599,11 @@ object MiBluetoothToastHook : HookContext() {
                     alreadyShownForConnection = false,
                     screenInteractive = screenInteractive,
                     keyguardLocked = keyguardLocked,
+                    bottomPopupEnabled = ConfigManager.bottomPopupEnabled(),
                 )
             ) {
                 createPodsHeadsUpNotification(address, context, batteryParams)
-                officialPopupShownAddresses.add(address)
+                markOfficialPopupShown(address)
                 return
             }
 
@@ -572,7 +612,7 @@ object MiBluetoothToastHook : HookContext() {
             val deviceRoute = DeviceRoutePrefs.resolve(prefs, address, bluetoothName)
             if (!deviceRoute.isSupported) {
                 createPodsHeadsUpNotification(address, context, batteryParams)
-                officialPopupShownAddresses.add(address)
+                markOfficialPopupShown(address)
                 return
             }
             val deviceName = bluetoothDevice.notificationDisplayName()
@@ -615,7 +655,7 @@ object MiBluetoothToastHook : HookContext() {
             } else {
                 createPodsHeadsUpNotification(address, context, batteryParams)
             }
-            officialPopupShownAddresses.add(address)
+            markOfficialPopupShown(address)
         }
 
         fun cancelNotification(bluetoothDevice: BluetoothDevice, context: Context) {
@@ -670,6 +710,10 @@ object MiBluetoothToastHook : HookContext() {
                                 }
                                 HuaweiPodsAction.ACTION_CONFIG_CHANGED -> {
                                     ConfigManager.refreshFromPrefs(prefs)
+                                    if (ConfigManager.bottomPopupEnabled()) {
+                                        liveConnectionCards.clear()
+                                        clearAllColorOsConnectionPopups(context)
+                                    }
                                     if (!ConfigManager.persistentNotificationEnabled()) {
                                         cancelAllPodsNotifications(context)
                                     }
@@ -712,6 +756,10 @@ object MiBluetoothToastHook : HookContext() {
                                     runCatching { maybeShowLowBatteryReminder(device, context, batteryParams) }
                                         .onFailure { Log.w("HuaweiPods", "Low battery reminder failed", it) }
                                     if (isColorOsHost) {
+                                        if (ConfigManager.bottomPopupEnabled()) {
+                                            clearColorOsConnectionPopup(address, context)
+                                            return@runCatching
+                                        }
                                         val caseReported = batteryParams.case?.isConnected == true
                                         val caseOpened = isColorOsCaseOpened(
                                             previousCaseReported = lastCaseReported.put(address, caseReported),
@@ -750,6 +798,11 @@ object MiBluetoothToastHook : HookContext() {
                                 }
                                 else -> when (intent.action) {
                                     BluetoothDevice.ACTION_ACL_CONNECTED -> {
+                                        val transport = intent.getIntExtra(
+                                            BluetoothDevice.EXTRA_TRANSPORT,
+                                            BluetoothDevice.TRANSPORT_AUTO,
+                                        )
+                                        if (!shouldHandleAclPopupTransport(transport)) return@runCatching
                                         intent.getParcelableExtra(
                                             BluetoothDevice.EXTRA_DEVICE,
                                             BluetoothDevice::class.java,
@@ -759,6 +812,11 @@ object MiBluetoothToastHook : HookContext() {
                                         }
                                     }
                                     BluetoothDevice.ACTION_ACL_DISCONNECTED -> {
+                                        val transport = intent.getIntExtra(
+                                            BluetoothDevice.EXTRA_TRANSPORT,
+                                            BluetoothDevice.TRANSPORT_AUTO,
+                                        )
+                                        if (!shouldHandleAclPopupTransport(transport)) return@runCatching
                                         intent.getParcelableExtra(
                                             BluetoothDevice.EXTRA_DEVICE,
                                             BluetoothDevice::class.java,
