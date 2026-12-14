@@ -78,22 +78,29 @@ import moe.chenxy.huaweipods.ui.dialogs.AvailableUpdateDialog
 import moe.chenxy.huaweipods.ui.dialogs.UpdatedAppDialog
 import moe.chenxy.huaweipods.ui.pages.AboutPageActions
 import moe.chenxy.huaweipods.ui.pages.AboutReferencesPage
+import moe.chenxy.huaweipods.ui.pages.ChangelogPage
 import moe.chenxy.huaweipods.ui.pages.DocumentationPage
 import moe.chenxy.huaweipods.ui.pages.SettingsPage
 import moe.chenxy.huaweipods.ui.pages.SponsorPage
 import moe.chenxy.huaweipods.ui.pages.ThemeSettingsPage
 import moe.chenxy.huaweipods.ui.pages.UpdateCheckSummary
+import moe.chenxy.huaweipods.update.AppUpdateInstaller
 import moe.chenxy.huaweipods.update.GitHubRelease
 import moe.chenxy.huaweipods.update.GitHubReleaseChecker
+import moe.chenxy.huaweipods.update.InstallLaunchResult
 import moe.chenxy.huaweipods.update.PendingUpdateStore
 import moe.chenxy.huaweipods.update.UpdateCheckFeedbackGate
+import moe.chenxy.huaweipods.update.UpdateDownloadState
 import moe.chenxy.huaweipods.update.shouldShowAvailableUpdateDialog
 import moe.chenxy.huaweipods.update.UpdateCheckResult
 import moe.chenxy.huaweipods.utils.RootManager
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.BatteryParams
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.addHuaweiPodsAction
+import java.io.File
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -107,6 +114,7 @@ import top.yukonga.miuix.kmp.blur.layerBackdrop
 import top.yukonga.miuix.kmp.blur.rememberLayerBackdrop
 import top.yukonga.miuix.kmp.icon.MiuixIcons
 import top.yukonga.miuix.kmp.icon.extended.Back
+import top.yukonga.miuix.kmp.icon.extended.Refresh
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.overScrollVertical
 import moe.chenxy.huaweipods.BuildConfig
@@ -118,6 +126,7 @@ sealed interface Screen : NavKey {
     data object Documentation : Screen
     data object Sponsor : Screen
     data object References : Screen
+    data object Changelog : Screen
 }
 
 private const val DEVICE_CONNECT_TIMEOUT_MS = 15_000L
@@ -218,11 +227,16 @@ internal fun MainUI(
     val multiBatteryDtoEnabled = remember {
         mutableStateOf(appConfig.multiBatteryMask and ConfigManager.MULTI_BATTERY_DTO_BIT != 0)
     }
+    val l2hcEnabled = remember { mutableStateOf(appConfig.l2hcEnabled) }
+    val l2hcBitrateKbps = remember { mutableStateOf(appConfig.l2hcBitrateKbps) }
+    val l2hcSampleRate96k = remember { mutableStateOf(appConfig.l2hcSampleRate96k) }
     val earphonePrefs = remember { mutableStateOf(PodImagePrefs.load(prefs)) }
     val checkUpdatesOnLaunch = remember {
         mutableStateOf(lifecyclePrefs.checkUpdatesOnLaunch())
     }
     val updatePreviewChangelog = stringResource(R.string.update_preview_changelog)
+    val updateCheckFailedText = stringResource(R.string.update_check_failed)
+    val changelogLoadFailedText = stringResource(R.string.changelog_load_failed)
     val pendingUpdateStore = remember(context) { PendingUpdateStore(context) }
     var checkingForUpdates by remember { mutableStateOf(false) }
     val updateFeedbackGate = remember { UpdateCheckFeedbackGate() }
@@ -236,6 +250,103 @@ internal fun MainUI(
         )
     }
     var previewUpdate by remember { mutableStateOf<GitHubRelease?>(null) }
+    var updateDownloadState by remember { mutableStateOf<UpdateDownloadState>(UpdateDownloadState.Idle) }
+    var updateDownloadJob by remember { mutableStateOf<Job?>(null) }
+    var changelogReleases by remember { mutableStateOf<List<GitHubRelease>>(emptyList()) }
+    var changelogLoading by remember { mutableStateOf(false) }
+    var changelogError by remember { mutableStateOf<String?>(null) }
+    var changelogLoadedOnce by remember { mutableStateOf(false) }
+
+    fun cancelInAppUpdateDownload() {
+        updateDownloadJob?.cancel()
+        updateDownloadJob = null
+        updateDownloadState = UpdateDownloadState.Idle
+    }
+
+    fun launchDownloadedUpdateInstall(apkFile: File) {
+        when (AppUpdateInstaller.installDownloadedApk(context, apkFile)) {
+            InstallLaunchResult.LAUNCHED -> {
+                updateDownloadState = UpdateDownloadState.Downloaded(
+                    file = apkFile,
+                    needsPermission = false,
+                )
+            }
+
+            InstallLaunchResult.NEEDS_INSTALL_PERMISSION -> {
+                updateDownloadState = UpdateDownloadState.Downloaded(
+                    file = apkFile,
+                    needsPermission = true,
+                )
+            }
+
+            InstallLaunchResult.FAILED -> {
+                updateDownloadState = UpdateDownloadState.Downloaded(
+                    file = apkFile,
+                    needsPermission = false,
+                )
+                Toast.makeText(context, R.string.update_install_failed, Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
+    fun startInAppUpdateDownload(target: GitHubRelease) {
+        if (target.apkDownloadUrl.isNullOrBlank()) {
+            openExternalUrl(context, target.releaseUrl)
+            return
+        }
+        updateDownloadJob?.cancel()
+        updateDownloadState = UpdateDownloadState.Downloading(
+            downloadedBytes = 0L,
+            totalBytes = target.apkSizeBytes,
+        )
+        updateDownloadJob = coroutineScope.launch {
+            val result = AppUpdateInstaller.downloadReleaseApk(
+                context = context,
+                release = target,
+                currentVersionName = BuildConfig.VERSION_NAME,
+                onProgress = { downloaded, total ->
+                    updateDownloadState = UpdateDownloadState.Downloading(
+                        downloadedBytes = downloaded,
+                        totalBytes = total,
+                    )
+                },
+            )
+            result.onSuccess { apkFile ->
+                launchDownloadedUpdateInstall(apkFile)
+            }.onFailure { error ->
+                if (error is CancellationException) {
+                    updateDownloadState = UpdateDownloadState.Idle
+                    throw error
+                }
+                Log.w("HuaweiPods-Update", "In-app APK download failed", error)
+                updateDownloadState = UpdateDownloadState.Failed(
+                    message = error.message?.takeIf { it.isNotBlank() } ?: updateCheckFailedText,
+                )
+            }
+        }
+    }
+
+    fun loadChangelog(force: Boolean) {
+        if (changelogLoading) return
+        if (!force && changelogLoadedOnce && changelogError == null) return
+        changelogLoading = true
+        changelogError = null
+        coroutineScope.launch {
+            try {
+                GitHubReleaseChecker.fetchReleaseHistory(BuildConfig.VERSION_NAME)
+                    .onSuccess { releases ->
+                        changelogReleases = releases
+                        changelogLoadedOnce = true
+                    }
+                    .onFailure { error ->
+                        changelogError = error.message?.takeIf { it.isNotBlank() }
+                            ?: changelogLoadFailedText
+                    }
+            } finally {
+                changelogLoading = false
+            }
+        }
+    }
 
     fun currentDeviceRoute(): HuaweiDeviceRoute = DeviceRoutePrefs.resolve(
         prefs = prefs,
@@ -1006,7 +1117,11 @@ internal fun MainUI(
         onOpenDeveloper = { openExternalUrl(context, GITHUB_DEVELOPER_URL) },
         onOpenGitHub = { openExternalUrl(context, GITHUB_REPOSITORY_URL) },
         onOpenChannel = { openExternalUrl(context, TELEGRAM_CHANNEL_URL) },
-        onOpenChangelog = { openExternalUrl(context, GITHUB_RELEASES_URL) },
+        onOpenChangelog = {
+            if (backStack.lastOrNull() != Screen.Changelog) {
+                backStack.add(Screen.Changelog)
+            }
+        },
         onOpenIssues = { openExternalUrl(context, GITHUB_ISSUES_URL) },
         onOpenUpstream = { openExternalUrl(context, UPSTREAM_REPOSITORY_URL) },
         onOpenOnboarding = onOpenOnboarding,
@@ -1249,6 +1364,24 @@ internal fun MainUI(
                             moreClickAction.value = it
                             ConfigManager.updateMoreClickAction(prefs, xposedService, it)
                         },
+                        l2hcEnabled = l2hcEnabled,
+                        onL2hcEnabledChange = { enabled ->
+                            l2hcEnabled.value = enabled
+                            ConfigManager.updateL2hcEnabled(prefs, xposedService, enabled)
+                            broadcastConfigChanged(context, "com.android.bluetooth")
+                        },
+                        l2hcBitrateKbps = l2hcBitrateKbps,
+                        onL2hcBitrateKbpsChange = { kbps ->
+                            l2hcBitrateKbps.value = kbps
+                            ConfigManager.updateL2hcBitrateKbps(prefs, xposedService, kbps)
+                            broadcastConfigChanged(context, "com.android.bluetooth")
+                        },
+                        l2hcSampleRate96k = l2hcSampleRate96k,
+                        onL2hcSampleRate96kChange = { rate96k ->
+                            l2hcSampleRate96k.value = rate96k
+                            ConfigManager.updateL2hcSampleRate96k(prefs, xposedService, rate96k)
+                            broadcastConfigChanged(context, "com.android.bluetooth")
+                        },
                         onOpenTheme = {
                             if (backStack.lastOrNull() != Screen.Theme) {
                                 backStack.add(Screen.Theme)
@@ -1364,6 +1497,69 @@ internal fun MainUI(
                 }
             }
         }
+        entry<Screen.Changelog> {
+            val changelogScrollBehavior = MiuixScrollBehavior(rememberTopAppBarState())
+
+            LaunchedEffect(Unit) {
+                loadChangelog(force = false)
+            }
+
+            Scaffold(
+                topBar = {
+                    TopAppBar(
+                        title = stringResource(R.string.changelog_page_title),
+                        largeTitle = stringResource(R.string.changelog_page_title),
+                        scrollBehavior = changelogScrollBehavior,
+                        navigationIcon = {
+                            IconButton(onClick = { backStack.removeLast() }) {
+                                Icon(
+                                    imageVector = MiuixIcons.Back,
+                                    contentDescription = stringResource(R.string.back),
+                                )
+                            }
+                        },
+                        actions = {
+                            IconButton(
+                                onClick = { loadChangelog(force = true) },
+                                enabled = !changelogLoading,
+                            ) {
+                                Icon(
+                                    imageVector = MiuixIcons.Refresh,
+                                    contentDescription = stringResource(R.string.changelog_refresh),
+                                )
+                            }
+                        },
+                    )
+                },
+            ) { padding ->
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(backgroundColor)
+                        .padding(padding),
+                ) {
+                    ChangelogPage(
+                        releases = changelogReleases,
+                        loading = changelogLoading,
+                        errorMessage = changelogError,
+                        currentVersionCode = BuildConfig.VERSION_CODE.toLong(),
+                        onRetry = { loadChangelog(force = true) },
+                        onOpenReleasesInBrowser = { openExternalUrl(context, GITHUB_RELEASES_URL) },
+                        onSelectUpdateRelease = { selectedRelease ->
+                            previewUpdate = null
+                            availableUpdate = selectedRelease
+                            startInAppUpdateDownload(selectedRelease)
+                        },
+                        onOpenReleasePage = { url -> openExternalUrl(context, url) },
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .overScrollVertical()
+                            .nestedScroll(changelogScrollBehavior.nestedScrollConnection),
+                        contentPadding = PaddingValues(bottom = pageBottomContentPadding),
+                    )
+                }
+            }
+        }
     }
 
     val entries = rememberDecoratedNavEntries(
@@ -1412,13 +1608,22 @@ internal fun MainUI(
         },
     )
 
+    LaunchedEffect(release?.tag) {
+        if (updateDownloadJob?.isActive != true) {
+            updateDownloadState = UpdateDownloadState.Idle
+        }
+    }
+
     AvailableUpdateDialog(
         show = showAvailableUpdateDialog,
         currentVersion = BuildConfig.VERSION_NAME,
         latestVersion = release?.versionName.orEmpty(),
         releaseNotes = release?.changelog.orEmpty(),
+        canDownloadInApp = !showingPreviewUpdate && !release?.apkDownloadUrl.isNullOrBlank(),
+        downloadState = updateDownloadState,
         onLater = {
             Log.i("HuaweiPods-Update", "Update dialog dismissed: ${release?.tag}")
+            cancelInAppUpdateDownload()
             if (!showingPreviewUpdate) {
                 lifecyclePrefs.markUpdateCheck(System.currentTimeMillis())
             }
@@ -1426,9 +1631,14 @@ internal fun MainUI(
             availableUpdate = null
             previewUpdate = null
         },
+        onStartDownload = {
+            release?.let(::startInAppUpdateDownload)
+        },
+        onInstallDownloaded = ::launchDownloadedUpdateInstall,
         onOpenRelease = {
             release?.let {
                 Log.i("HuaweiPods-Update", "Opening release page: ${it.tag}")
+                cancelInAppUpdateDownload()
                 if (openExternalUrl(context, it.releaseUrl)) {
                     if (!showingPreviewUpdate) {
                         lifecyclePrefs.markUpdateCheck(System.currentTimeMillis())

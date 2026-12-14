@@ -15,6 +15,7 @@ import androidx.compose.ui.unit.dp
 import android.os.Build
 import moe.chenxy.huaweipods.R
 import moe.chenxy.huaweipods.config.ConfigManager
+import moe.chenxy.huaweipods.l2hc.L2hcConstants
 import moe.chenxy.huaweipods.platform.RomFamily
 import moe.chenxy.huaweipods.platform.RomIntegrationPolicy
 import moe.chenxy.huaweipods.platform.openColorOsBackgroundSettings
@@ -55,6 +56,12 @@ fun SettingsPage(
     onNotificationClickActionChange: (Int) -> Unit = {},
     moreClickAction: MutableState<Int> = mutableStateOf(ConfigManager.MORE_CLICK_MODULE),
     onMoreClickActionChange: (Int) -> Unit = {},
+    l2hcEnabled: MutableState<Boolean> = mutableStateOf(true),
+    onL2hcEnabledChange: (Boolean) -> Unit = {},
+    l2hcBitrateKbps: MutableState<Int> = mutableStateOf(L2hcConstants.BITRATE_ADAPTIVE),
+    onL2hcBitrateKbpsChange: (Int) -> Unit = {},
+    l2hcSampleRate96k: MutableState<Boolean> = mutableStateOf(false),
+    onL2hcSampleRate96kChange: (Boolean) -> Unit = {},
     onOpenTheme: () -> Unit = {},
     onOpenColorOsLiveAlertSettings: () -> Unit = {},
 ) {
@@ -89,6 +96,22 @@ fun SettingsPage(
         stringResource(R.string.click_action_module),
         stringResource(R.string.click_action_smart_audio),
         stringResource(R.string.click_action_system_settings),
+    )
+    val l2hcBitrateValues = listOf(
+        L2hcConstants.BITRATE_ADAPTIVE,
+        L2hcConstants.BITRATE_320,
+        L2hcConstants.BITRATE_640,
+        L2hcConstants.BITRATE_960,
+    )
+    val l2hcBitrateOptions = listOf(
+        stringResource(R.string.l2hc_bitrate_adaptive),
+        stringResource(R.string.l2hc_bitrate_320),
+        stringResource(R.string.l2hc_bitrate_640),
+        stringResource(R.string.l2hc_bitrate_960),
+    )
+    val l2hcSampleRateOptions = listOf(
+        stringResource(R.string.l2hc_sample_rate_48k),
+        stringResource(R.string.l2hc_sample_rate_96k),
     )
     LazyColumn(
         modifier = modifier.fillMaxSize(),
@@ -219,6 +242,33 @@ fun SettingsPage(
                     )
                 }
 
+            }
+        }
+
+        item {
+            Card(modifier = Modifier.padding(top = 12.dp)) {
+                SwitchPreference(
+                    title = stringResource(R.string.l2hc_enabled),
+                    summary = stringResource(R.string.l2hc_enabled_summary),
+                    checked = l2hcEnabled.value,
+                    onCheckedChange = onL2hcEnabledChange,
+                )
+                if (l2hcEnabled.value) {
+                    OverlayDropdownPreference(
+                        title = stringResource(R.string.l2hc_bitrate),
+                        summary = stringResource(R.string.l2hc_bitrate_summary),
+                        items = l2hcBitrateOptions,
+                        selectedIndex = l2hcBitrateValues.indexOf(l2hcBitrateKbps.value).coerceAtLeast(0),
+                        onSelectedIndexChange = { onL2hcBitrateKbpsChange(l2hcBitrateValues[it]) }
+                    )
+                    OverlayDropdownPreference(
+                        title = stringResource(R.string.l2hc_sample_rate),
+                        summary = stringResource(R.string.l2hc_sample_rate_summary),
+                        items = l2hcSampleRateOptions,
+                        selectedIndex = if (l2hcSampleRate96k.value) 1 else 0,
+                        onSelectedIndexChange = { onL2hcSampleRate96kChange(it == 1) }
+                    )
+                }
             }
         }
     }

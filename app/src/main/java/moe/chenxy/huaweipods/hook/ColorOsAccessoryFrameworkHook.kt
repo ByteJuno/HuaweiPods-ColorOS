@@ -43,9 +43,11 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
     private val POPUP_BASE_VIEW_DATA_CLASSES = listOf(
         "com.oplus.pantaconnect.data.BaseViewData",
         "fd.c",
+        "kl.c",
     )
     private val automaticCloseSuppressed = WeakHashMap<Any, Boolean>()
     private val lastUserTouchElapsed = WeakHashMap<Any, Long>()
+    private val latestPopupCards = WeakHashMap<Any, PopupCard>()
     private val userClickDepth = ThreadLocal<Int>()
     private val registrationLock = Any()
     @Volatile
@@ -70,20 +72,25 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
                 }
                 hookBefore(onCreate) {
                     val activity = instance ?: return@hookBefore
-                    // 每次弹窗都重新判定标记：上一次华为卡片留下的文件名/内置图不能串到
-                    // 本次其它厂商的卡片上（图片替换按资源 id 命中，不看卡片身份）。
-                    popupImageFileName = null
-                    popupFallbackDrawableName = null
-                    val card = readPopupCard(activity) ?: return@hookBefore
-                    if (isHuaweiPodsCard(card)) {
-                        popupImageFileName =
-                            ColorOsAccessoryPopupBridge.popupImageFileNameFromMarker(card.packageName)
-                        popupFallbackDrawableName =
-                            ColorOsAccessoryPopupBridge.popupFallbackDrawableFromMarker(card.packageName)
-                    }
+                    applyPopupCardIntent(activity, activityIntent(activity), resetIfAbsent = true)
                 }
             }.onFailure {
                 Log.w("HuaweiPods", "ColorOS Quick Connect image marker hook unavailable", it)
+            }
+            runCatching {
+                val onNewIntent = activityClass.getDeclaredMethod("onNewIntent", Intent::class.java).apply {
+                    isAccessible = true
+                }
+                hookBefore(onNewIntent) {
+                    val activity = instance ?: return@hookBefore
+                    applyPopupCardIntent(
+                        activity,
+                        args.firstOrNull() as? Intent,
+                        resetIfAbsent = false,
+                    )
+                }
+            }.onFailure {
+                Log.w("HuaweiPods", "ColorOS Quick Connect onNewIntent hook unavailable", it)
             }
             runCatching {
                 val dispatchTouchEvent = activityClass.getMethod(
@@ -167,6 +174,7 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
         popupFallbackDrawableName = null
         synchronized(automaticCloseSuppressed) { automaticCloseSuppressed.clear() }
         synchronized(lastUserTouchElapsed) { lastUserTouchElapsed.clear() }
+        synchronized(latestPopupCards) { latestPopupCards.clear() }
     }
 
     /** Marks close callbacks reached synchronously from a real ColorOS view click. */
@@ -228,16 +236,55 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
             )
     }
 
-    private data class PopupCard(val packageName: String?, val title: String?)
+    internal data class PopupCard(val packageName: String?, val title: String?)
 
-    private fun readPopupCard(activity: Any): PopupCard? = runCatching {
-        val intent = activity.javaClass.getMethod("getIntent").invoke(activity) as? Intent
-            ?: return@runCatching null
-        val outer = intent.getBundleExtra("intent_bundle") ?: return@runCatching null
-        val bytes = outer.getByteArray("base_view_data") ?: return@runCatching null
+    private fun activityIntent(activity: Any): Intent? =
+        (activity as? Activity)?.intent
+            ?: runCatching { activity.javaClass.getMethod("getIntent").invoke(activity) as? Intent }
+                .getOrNull()
+
+    private fun applyPopupCardIntent(activity: Any, intent: Intent?, resetIfAbsent: Boolean) {
+        if (accessoryContext == null && activity is Context) {
+            accessoryContext = activity.applicationContext ?: activity
+        }
+        val hasBaseViewData = intent?.getBundleExtra("intent_bundle")?.getByteArray("base_view_data") != null
+        if (!hasBaseViewData && !resetIfAbsent) return
+        // 每次弹窗都重新判定标记：上一次华为卡片留下的文件名/内置图不能串到
+        // 本次其它厂商的卡片上（图片替换按资源 id 命中，不看卡片身份）。
+        popupImageFileName = null
+        popupFallbackDrawableName = null
+        val card = readPopupCardFromIntent(intent)
+        synchronized(latestPopupCards) {
+            if (card != null) {
+                latestPopupCards[activity] = card
+            } else {
+                latestPopupCards.remove(activity)
+            }
+        }
+        if (isHuaweiPodsCard(card)) {
+            popupImageFileName =
+                ColorOsAccessoryPopupBridge.popupImageFileNameFromMarker(card?.packageName)
+            popupFallbackDrawableName =
+                ColorOsAccessoryPopupBridge.popupFallbackDrawableFromMarker(card?.packageName)
+        }
+    }
+
+    private fun readPopupCard(activity: Any): PopupCard? {
+        synchronized(latestPopupCards) { latestPopupCards[activity] }?.let { return it }
+        return readPopupCardFromIntent(activityIntent(activity))
+    }
+
+    private fun readPopupCardFromIntent(intent: Intent?): PopupCard? {
+        val outer = intent?.getBundleExtra("intent_bundle") ?: return null
+        val bytes = outer.getByteArray("base_view_data") ?: return null
+        parsePopupCardFromBaseViewData(bytes)?.let { return it }
+        return readPopupCardByReflection(bytes)
+    }
+
+    private fun readPopupCardByReflection(bytes: ByteArray): PopupCard? = runCatching {
         val baseClass = POPUP_BASE_VIEW_DATA_CLASSES.firstNotNullOfOrNull { name ->
             runCatching { findClass(name) }.getOrNull()
-        } ?: throw ClassNotFoundException(POPUP_BASE_VIEW_DATA_CLASSES.joinToString())
+        } ?: return@runCatching null
         val base = baseClass.getMethod("parseFrom", ByteArray::class.java)
             .invoke(null, bytes)
         val plugin = baseClass.getMethod("getPluginViewData").invoke(base)
@@ -245,9 +292,104 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
         val packageName = plugin.javaClass.getMethod("getPackageName").invoke(plugin) as? String
         val title = plugin.javaClass.getMethod("getDialogTitle").invoke(plugin) as? String
         PopupCard(packageName, title)
-    }.onFailure {
-        Log.w("HuaweiPods", "Unable to identify ColorOS Quick Connect card", it)
     }.getOrNull()
+
+    /**
+     * 直接按 protobuf wire format 解析 `BaseViewData`（field 4 -> `PluginViewData` 的 field 1/4），
+     * 避免 ColorOS 各版本对 PantaConnect 数据类进行 R8 混淆后反射类名/getter 失效。
+     */
+    internal fun parsePopupCardFromBaseViewData(bytes: ByteArray): PopupCard? {
+        val reader = ProtoWireReader(bytes)
+        var sawPluginViewData = false
+        var pluginCard: PopupCard? = null
+        while (reader.hasRemaining()) {
+            val tag = reader.readTag() ?: return null
+            val rawField = tag ushr 3
+            if (rawField <= 0L || rawField > Int.MAX_VALUE) return null
+            val fieldNumber = rawField.toInt()
+            val wireType = (tag and 0x7L).toInt()
+            if (fieldNumber == 4 && wireType == 2) {
+                val range = reader.readLengthDelimitedRange() ?: return null
+                val parsed = parsePluginViewData(bytes, range.first, range.last) ?: return null
+                sawPluginViewData = true
+                pluginCard = parsed
+            } else if (!reader.skipField(wireType)) {
+                return null
+            }
+        }
+        return if (sawPluginViewData) pluginCard else null
+    }
+
+    private fun parsePluginViewData(bytes: ByteArray, start: Int, end: Int): PopupCard? {
+        val reader = ProtoWireReader(bytes, start, end)
+        var packageName: String? = null
+        var title: String? = null
+        while (reader.hasRemaining()) {
+            val tag = reader.readTag() ?: return null
+            val rawField = tag ushr 3
+            if (rawField <= 0L || rawField > Int.MAX_VALUE) return null
+            val fieldNumber = rawField.toInt()
+            val wireType = (tag and 0x7L).toInt()
+            when {
+                fieldNumber == 1 && wireType == 2 -> {
+                    val range = reader.readLengthDelimitedRange() ?: return null
+                    packageName = String(bytes, range.first, range.last - range.first, Charsets.UTF_8)
+                }
+                fieldNumber == 4 && wireType == 2 -> {
+                    val range = reader.readLengthDelimitedRange() ?: return null
+                    title = String(bytes, range.first, range.last - range.first, Charsets.UTF_8)
+                }
+                else -> if (!reader.skipField(wireType)) return null
+            }
+        }
+        return PopupCard(packageName, title)
+    }
+
+    private class ProtoWireReader(
+        private val bytes: ByteArray,
+        private var offset: Int = 0,
+        private val end: Int = bytes.size,
+    ) {
+        fun hasRemaining(): Boolean = offset < end
+
+        fun readTag(): Long? = readVarint()
+
+        fun readLengthDelimitedRange(): IntPair? {
+            val length = readVarint() ?: return null
+            if (length < 0L || length > (end - offset).toLong()) return null
+            val start = offset
+            offset += length.toInt()
+            return IntPair(start, offset)
+        }
+
+        fun skipField(wireType: Int): Boolean = when (wireType) {
+            0 -> readVarint() != null
+            1 -> skipFixed(8)
+            2 -> readLengthDelimitedRange() != null
+            5 -> skipFixed(4)
+            else -> false
+        }
+
+        private fun skipFixed(count: Int): Boolean {
+            if (count > end - offset) return false
+            offset += count
+            return true
+        }
+
+        private fun readVarint(): Long? {
+            var result = 0L
+            var shift = 0
+            while (offset < end && shift < 64) {
+                val value = bytes[offset++].toInt() and 0xFF
+                result = result or ((value and 0x7F).toLong() shl shift)
+                if ((value and 0x80) == 0) return result
+                shift += 7
+            }
+            return null
+        }
+    }
+
+    private data class IntPair(val first: Int, val last: Int)
 
     private fun isHuaweiPodsCard(card: PopupCard?): Boolean =
         ColorOsAccessoryPopupBridge.isHuaweiPodsMarker(card?.packageName)

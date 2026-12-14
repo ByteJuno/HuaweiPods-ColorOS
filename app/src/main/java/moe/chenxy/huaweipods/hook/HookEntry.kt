@@ -4,11 +4,15 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
+import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 import java.lang.reflect.Executable
 import moe.chenxy.huaweipods.config.ConfigManager
 import moe.chenxy.huaweipods.config.DeviceRoutePrefs
 import moe.chenxy.huaweipods.config.LowLatencyPrefs
+import moe.chenxy.huaweipods.l2hc.L2hcBluetoothHook
+import moe.chenxy.huaweipods.l2hc.L2hcCodecTypes
+import moe.chenxy.huaweipods.l2hc.L2hcSettingsHook
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRouteResolver
 import moe.chenxy.huaweipods.utils.ModuleResourceResolver
 
@@ -18,6 +22,20 @@ open class HookEntry : XposedModule() {
     private val loadedPackages = linkedMapOf<String, ClassLoader>()
     private val loadedHooks = mutableListOf<LoadedHook>()
     private val strictInstall = ThreadLocal.withInitial { false }
+
+    override fun onModuleLoaded(param: ModuleLoadedParam) {
+        val process = param.processName
+        if (process == "com.android.bluetooth" ||
+            process == "com.android.settings" ||
+            process == "com.oplus.wirelesssettings"
+        ) {
+            L2hcCodecTypes.installCreateFromType(this)
+            L2hcCodecTypes.installCodecName(this)
+        }
+        if (process == "com.android.bluetooth") {
+            L2hcCodecTypes.installStatusEncoderFormat(this)
+        }
+    }
 
     override fun onPackageLoaded(param: PackageLoadedParam) {
         if (!param.isFirstPackage) return
@@ -50,6 +68,7 @@ open class HookEntry : XposedModule() {
 
             when (packageName) {
                 "com.android.bluetooth" -> {
+                    loadHook("bluetooth-l2hc", L2hcBluetoothHook, classLoader, packageName)
                     loadHook("bluetooth-headset-state", HeadsetStateDispatcher, classLoader, packageName)
                     loadHook("bluetooth-hfp-battery", HuaweiHfpBatteryAtHook(), classLoader, packageName)
                     // ColorOS 没有独立的蓝牙 UI 进程，连接弹窗、常驻通知与流体云都由系统蓝牙进程发起。
@@ -63,9 +82,11 @@ open class HookEntry : XposedModule() {
                 }
                 "com.heytap.accessory" ->
                     loadHook("coloros-accessory", ColorOsAccessoryFrameworkHook, classLoader, packageName)
-                "com.android.settings" ->
+                "com.android.settings" -> {
                     // ColorOS 把设备详细信息页留在 AOSP Settings：那一页只有单值电量，需要单独补三段。
                     loadHook("android-settings-device-detail", ColorOsDeviceDetailBatteryHook, classLoader, packageName)
+                    loadHook("settings-l2hc", L2hcSettingsHook, classLoader, packageName)
+                }
                 "com.oplus.wirelesssettings" ->
                     loadHook("coloros-wirelesssettings", ColorOsWirelessSettingsHook, classLoader, packageName)
                 "com.android.systemui" ->

@@ -14,15 +14,31 @@ android {
     compileSdk = 37
     compileSdkMinor = 0
     buildToolsVersion = "37.0.0"
+    ndkVersion = "27.2.12479018"
 
     defaultConfig {
         applicationId = "io.github.artifical0.huaweipods.coloros"
         minSdk = 35
         targetSdk = 36
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
-        versionCode = 31
-        versionName = "1.9.4.1-rc1"
+        versionCode = 32
+        versionName = "1.9.4.1-rc2"
         buildConfigField("long", "BUILD_TIMESTAMP", moduleBuildTimestamp.toString())
+        ndk {
+            abiFilters += "arm64-v8a"
+        }
+        externalNativeBuild {
+            cmake {
+                arguments("-DANDROID_STL=c++_static")
+            }
+        }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path = file("src/main/cpp/CMakeLists.txt")
+            version = "3.22.1"
+        }
     }
 
     buildTypes {

@@ -169,4 +169,120 @@ class GitHubReleaseCheckerTest {
             result.getOrThrow().changelog.length,
         )
     }
+
+    @Test
+    fun `parses trusted release apk asset and prefers release apk`() {
+        val result = GitHubReleaseChecker.parseReleaseResponse(
+            """
+            {
+              "tag_name": "32-1.9.4.1-rc2",
+              "html_url": "https://github.com/ByteJuno/HuaweiPods-ColorOS/releases/tag/32-1.9.4.1-rc2",
+              "prerelease": true,
+              "published_at": "2026-12-14T07:50:00Z",
+              "body": "L2HC update",
+              "assets": [
+                {
+                  "name": "SHA256SUMS.txt",
+                  "browser_download_url": "https://github.com/ByteJuno/HuaweiPods-ColorOS/releases/download/32-1.9.4.1-rc2/SHA256SUMS.txt",
+                  "size": 120
+                },
+                {
+                  "name": "HuaweiPods-ColorOS-1.9.4.1-rc2-debug.apk",
+                  "browser_download_url": "https://github.com/ByteJuno/HuaweiPods-ColorOS/releases/download/32-1.9.4.1-rc2/HuaweiPods-ColorOS-1.9.4.1-rc2-debug.apk",
+                  "size": 1000
+                },
+                {
+                  "name": "HuaweiPods-ColorOS-1.9.4.1-rc2-release.apk",
+                  "browser_download_url": "https://github.com/ByteJuno/HuaweiPods-ColorOS/releases/download/32-1.9.4.1-rc2/HuaweiPods-ColorOS-1.9.4.1-rc2-release.apk",
+                  "size": 12345678
+                },
+                {
+                  "name": "evil-release.apk",
+                  "browser_download_url": "https://evil.example/evil-release.apk",
+                  "size": 999
+                }
+              ]
+            }
+            """.trimIndent(),
+        )
+
+        val release = result.getOrThrow()
+        assertEquals(
+            "https://github.com/ByteJuno/HuaweiPods-ColorOS/releases/download/32-1.9.4.1-rc2/HuaweiPods-ColorOS-1.9.4.1-rc2-release.apk",
+            release.apkDownloadUrl,
+        )
+        assertEquals("HuaweiPods-ColorOS-1.9.4.1-rc2-release.apk", release.apkAssetName)
+        assertEquals(12345678L, release.apkSizeBytes)
+        assertTrue(release.isPrerelease)
+        assertEquals("2026-12-14T07:50:00Z", release.publishedAt)
+    }
+
+    @Test
+    fun `parses release list response filtering drafts and ordering by version code`() {
+        val result = GitHubReleaseChecker.parseReleaseListResponse(
+            """
+            [
+              {
+                "tag_name": "33-1.9.5.0-draft",
+                "html_url": "https://github.com/ByteJuno/HuaweiPods-ColorOS/releases/tag/33-1.9.5.0-draft",
+                "draft": true,
+                "body": "should be skipped"
+              },
+              {
+                "tag_name": "30-1.9.4.0",
+                "html_url": "https://github.com/ByteJuno/HuaweiPods-ColorOS/releases/tag/30-1.9.4.0",
+                "prerelease": false,
+                "published_at": "2026-11-26T09:32:34Z",
+                "body": "Stable"
+              },
+              {
+                "tag_name": "32-1.9.4.1-rc2",
+                "html_url": "https://github.com/ByteJuno/HuaweiPods-ColorOS/releases/tag/32-1.9.4.1-rc2",
+                "prerelease": true,
+                "published_at": "2026-12-14T07:50:00Z",
+                "body": "L2HC"
+              }
+            ]
+            """.trimIndent(),
+        )
+
+        val list = result.getOrThrow()
+        assertEquals(listOf(32L, 30L), list.map { it.versionCode })
+        assertTrue(list[0].isPrerelease)
+        assertFalse(list[1].isPrerelease)
+    }
+
+    @Test
+    fun `validates trusted APK download and redirect URLs`() {
+        assertTrue(
+            GitHubReleaseChecker.isTrustedApkDownloadUrl(
+                "https://github.com/ByteJuno/HuaweiPods-ColorOS/releases/download/32-1.9.4.1-rc2/HuaweiPods-ColorOS-1.9.4.1-rc2-release.apk",
+            ),
+        )
+        assertFalse(
+            GitHubReleaseChecker.isTrustedApkDownloadUrl(
+                "https://github.com/other/repo/releases/download/1-1.0/app.apk",
+            ),
+        )
+        assertTrue(
+            GitHubReleaseChecker.isTrustedApkRedirectUrl(
+                "https://objects.githubusercontent.com/github-production-release-asset/foo.apk",
+            ),
+        )
+        assertTrue(
+            GitHubReleaseChecker.isTrustedApkRedirectUrl(
+                "https://release-assets.githubusercontent.com/github-production-release-asset/foo.apk",
+            ),
+        )
+        assertFalse(
+            GitHubReleaseChecker.isTrustedApkRedirectUrl(
+                "http://objects.githubusercontent.com/foo.apk",
+            ),
+        )
+        assertFalse(
+            GitHubReleaseChecker.isTrustedApkRedirectUrl(
+                "https://evil.example/foo.apk",
+            ),
+        )
+    }
 }

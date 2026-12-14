@@ -10,6 +10,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.widget.TextView
 import moe.chenxy.huaweipods.BuildConfig
+import moe.chenxy.huaweipods.l2hc.L2hcCodecTypes
 import moe.chenxy.huaweipods.pods.huaweiDeviceRoute
 import moe.chenxy.huaweipods.pods.isSupported
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
@@ -54,6 +55,8 @@ object ColorOsWirelessSettingsHook : HookContext() {
     }
 
     override fun onHook() {
+        L2hcCodecTypes.installCreateFromType(module)
+        L2hcCodecTypes.installCodecName(module)
         runCatching { hookColorOsBatteryRows(TAG, rewrite) }
             .onFailure { Log.w(TAG, "Bluetooth settings identity hook unavailable", it) }
         currentApplicationOrNull()?.let { ColorOsBatterySummaryInjector.attach(it, TAG, rewrite) }

@@ -9,6 +9,11 @@ internal data class PendingUpdateSnapshot(
     val releaseUrl: String,
     val changelog: String,
     val isPreview: Boolean = false,
+    val apkDownloadUrl: String? = null,
+    val apkAssetName: String? = null,
+    val apkSizeBytes: Long = 0L,
+    val isPrerelease: Boolean = false,
+    val publishedAt: String = "",
 )
 
 internal fun restorePendingUpdate(
@@ -26,12 +31,20 @@ internal fun restorePendingUpdate(
     if (parsedTag.versionName != snapshot.versionName) return null
     if (!GitHubReleaseChecker.isTrustedReleaseUrl(snapshot.releaseUrl)) return null
 
+    val sanitizedApkUrl = snapshot.apkDownloadUrl
+        ?.trim()
+        ?.takeIf(GitHubReleaseChecker::isTrustedApkDownloadUrl)
     return GitHubRelease(
         tag = snapshot.tag,
         versionCode = snapshot.versionCode,
         versionName = snapshot.versionName,
         releaseUrl = snapshot.releaseUrl,
         changelog = snapshot.changelog.take(GitHubReleaseChecker.MAX_CHANGELOG_CHARS),
+        apkDownloadUrl = sanitizedApkUrl,
+        apkAssetName = sanitizedApkUrl?.let { snapshot.apkAssetName?.trim()?.takeIf(String::isNotEmpty) },
+        apkSizeBytes = if (sanitizedApkUrl != null) snapshot.apkSizeBytes.coerceAtLeast(0L) else 0L,
+        isPrerelease = snapshot.isPrerelease,
+        publishedAt = snapshot.publishedAt.trim(),
     )
 }
 
@@ -54,6 +67,11 @@ class PendingUpdateStore(context: Context) {
                 releaseUrl = prefs.getString(KEY_RELEASE_URL, "").orEmpty(),
                 changelog = prefs.getString(KEY_CHANGELOG, "").orEmpty(),
                 isPreview = prefs.getBoolean(KEY_IS_PREVIEW, false),
+                apkDownloadUrl = prefs.getString(KEY_APK_DOWNLOAD_URL, null),
+                apkAssetName = prefs.getString(KEY_APK_ASSET_NAME, null),
+                apkSizeBytes = prefs.getLong(KEY_APK_SIZE_BYTES, 0L),
+                isPrerelease = prefs.getBoolean(KEY_IS_PRERELEASE, false),
+                publishedAt = prefs.getString(KEY_PUBLISHED_AT, "").orEmpty(),
             )
         } else {
             null
@@ -79,6 +97,11 @@ class PendingUpdateStore(context: Context) {
             .putString(KEY_RELEASE_URL, validated.releaseUrl)
             .putString(KEY_CHANGELOG, validated.changelog)
             .putBoolean(KEY_IS_PREVIEW, isPreview)
+            .putString(KEY_APK_DOWNLOAD_URL, validated.apkDownloadUrl)
+            .putString(KEY_APK_ASSET_NAME, validated.apkAssetName)
+            .putLong(KEY_APK_SIZE_BYTES, validated.apkSizeBytes)
+            .putBoolean(KEY_IS_PRERELEASE, validated.isPrerelease)
+            .putString(KEY_PUBLISHED_AT, validated.publishedAt)
             .commit()
     }
 
@@ -91,6 +114,11 @@ class PendingUpdateStore(context: Context) {
         releaseUrl = releaseUrl,
         changelog = changelog,
         isPreview = isPreview,
+        apkDownloadUrl = apkDownloadUrl,
+        apkAssetName = apkAssetName,
+        apkSizeBytes = apkSizeBytes,
+        isPrerelease = isPrerelease,
+        publishedAt = publishedAt,
     )
 
     private companion object {
@@ -101,5 +129,10 @@ class PendingUpdateStore(context: Context) {
         const val KEY_RELEASE_URL = "release_url"
         const val KEY_CHANGELOG = "changelog"
         const val KEY_IS_PREVIEW = "is_preview"
+        const val KEY_APK_DOWNLOAD_URL = "apk_download_url"
+        const val KEY_APK_ASSET_NAME = "apk_asset_name"
+        const val KEY_APK_SIZE_BYTES = "apk_size_bytes"
+        const val KEY_IS_PRERELEASE = "is_prerelease"
+        const val KEY_PUBLISHED_AT = "published_at"
     }
 }

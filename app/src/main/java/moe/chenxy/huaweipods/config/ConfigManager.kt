@@ -3,8 +3,10 @@ package moe.chenxy.huaweipods.config
 import android.content.SharedPreferences
 import android.util.Log
 import io.github.libxposed.service.XposedService
+import java.util.concurrent.CopyOnWriteArrayList
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import moe.chenxy.huaweipods.l2hc.L2hcConstants
 
 @Serializable
 data class AppConfig(
@@ -20,6 +22,9 @@ data class AppConfig(
      */
     val multiBatteryMask: Int = 0,
     val bottomPopupEnabled: Boolean = false,
+    val l2hcEnabled: Boolean = true,
+    val l2hcBitrateKbps: Int = L2hcConstants.BITRATE_ADAPTIVE,
+    val l2hcSampleRate96k: Boolean = false,
 )
 
 object ConfigManager {
@@ -35,6 +40,9 @@ object ConfigManager {
     const val PREF_KEY_LOW_BATTERY_REMINDER_ENABLED = "low_battery_reminder_enabled"
     const val PREF_KEY_MULTI_BATTERY_MASK = "multi_battery_mask"
     const val PREF_KEY_BOTTOM_POPUP_ENABLED = "bottom_popup_enabled"
+    const val PREF_KEY_L2HC_ENABLED = "l2hc_enabled"
+    const val PREF_KEY_L2HC_BITRATE_KBPS = "l2hc_bitrate_kbps"
+    const val PREF_KEY_L2HC_SAMPLE_RATE_96K = "l2hc_sample_rate_96k"
     const val MULTI_BATTERY_DTO_BIT = 1
     const val MULTI_BATTERY_CARD_BIT = 2
     const val MULTI_BATTERY_MASK_MAX = MULTI_BATTERY_DTO_BIT or MULTI_BATTERY_CARD_BIT
@@ -55,11 +63,25 @@ object ConfigManager {
 
     @Volatile
     private var cachedConfig: AppConfig = AppConfig()
+    private val listeners = CopyOnWriteArrayList<() -> Unit>()
+
+    fun addListener(listener: () -> Unit) {
+        listeners.addIfAbsent(listener)
+    }
+
+    fun removeListener(listener: () -> Unit) {
+        listeners.remove(listener)
+    }
+
+    private fun notifyListeners() {
+        listeners.forEach { runCatching { it() } }
+    }
 
     fun init(prefs: SharedPreferences) {
         val oldConfig = cachedConfig
         cachedConfig = readConfig(prefs, "init")
         logConfigChange("init", oldConfig, cachedConfig)
+        notifyListeners()
     }
 
     fun refreshFromPrefs(prefs: SharedPreferences): AppConfig {
@@ -67,6 +89,7 @@ object ConfigManager {
         return readConfig(prefs, "refreshFromPrefs").also {
             cachedConfig = it
             logConfigChange("refreshFromPrefs", oldConfig, it)
+            notifyListeners()
         }
     }
 
@@ -85,6 +108,12 @@ object ConfigManager {
     fun lowBatteryReminderEnabled(): Boolean = current().lowBatteryReminderEnabled
 
     fun bottomPopupEnabled(): Boolean = current().bottomPopupEnabled
+
+    fun l2hcEnabled(): Boolean = current().l2hcEnabled
+
+    fun l2hcBitrateKbps(): Int = current().l2hcBitrateKbps
+
+    fun l2hcSampleRate96k(): Boolean = current().l2hcSampleRate96k
 
     /** 设备空间三段电量的位掩码，见 [AppConfig.multiBatteryMask]。 */
     fun multiBatteryMask(): Int = current().multiBatteryMask
@@ -140,12 +169,37 @@ object ConfigManager {
         save(prefs, service, current().copy(bottomPopupEnabled = enabled))
     }
 
+    fun updateL2hcEnabled(
+        prefs: SharedPreferences,
+        service: XposedService?,
+        enabled: Boolean,
+    ) {
+        save(prefs, service, current().copy(l2hcEnabled = enabled))
+    }
+
+    fun updateL2hcBitrateKbps(
+        prefs: SharedPreferences,
+        service: XposedService?,
+        bitrateKbps: Int,
+    ) {
+        save(prefs, service, current().copy(l2hcBitrateKbps = bitrateKbps))
+    }
+
+    fun updateL2hcSampleRate96k(
+        prefs: SharedPreferences,
+        service: XposedService?,
+        rate96k: Boolean,
+    ) {
+        save(prefs, service, current().copy(l2hcSampleRate96k = rate96k))
+    }
+
     fun save(prefs: SharedPreferences, config: AppConfig) {
         val oldConfig = cachedConfig
         val normalized = config.normalized()
         cachedConfig = normalized
         writePrefs(prefs, normalized)
         logConfigChange("save", oldConfig, normalized)
+        notifyListeners()
     }
 
     fun save(prefs: SharedPreferences, service: XposedService?, config: AppConfig) {
@@ -171,6 +225,7 @@ object ConfigManager {
                 .onFailure { Log.w(TAG, "save remote prefs failed", it) }
         }
         logConfigChange("save", oldConfig, normalized)
+        notifyListeners()
     }
 
     private fun writePrefs(prefs: SharedPreferences, config: AppConfig) {
@@ -184,6 +239,9 @@ object ConfigManager {
             .putBoolean(PREF_KEY_LOW_BATTERY_REMINDER_ENABLED, config.lowBatteryReminderEnabled)
             .putInt(PREF_KEY_MULTI_BATTERY_MASK, config.multiBatteryMask)
             .putBoolean(PREF_KEY_BOTTOM_POPUP_ENABLED, config.bottomPopupEnabled)
+            .putBoolean(PREF_KEY_L2HC_ENABLED, config.l2hcEnabled)
+            .putInt(PREF_KEY_L2HC_BITRATE_KBPS, config.l2hcBitrateKbps)
+            .putBoolean(PREF_KEY_L2HC_SAMPLE_RATE_96K, config.l2hcSampleRate96k)
             .commit()
     }
 
@@ -200,6 +258,9 @@ object ConfigManager {
         val directLowBatteryReminderEnabled = prefs.booleanOrNull(PREF_KEY_LOW_BATTERY_REMINDER_ENABLED)
         val directMultiBatteryMask = prefs.getInt(PREF_KEY_MULTI_BATTERY_MASK, Int.MIN_VALUE)
         val directBottomPopupEnabled = prefs.booleanOrNull(PREF_KEY_BOTTOM_POPUP_ENABLED)
+        val directL2hcEnabled = prefs.booleanOrNull(PREF_KEY_L2HC_ENABLED)
+        val directL2hcBitrateKbps = prefs.getInt(PREF_KEY_L2HC_BITRATE_KBPS, Int.MIN_VALUE)
+        val directL2hcSampleRate96k = prefs.booleanOrNull(PREF_KEY_L2HC_SAMPLE_RATE_96K)
         val raw = prefs.getString(PREF_KEY_CONFIG_JSON, null)
         logPrefsSnapshot(source, prefs, raw)
         val config = raw?.let {
@@ -216,6 +277,9 @@ object ConfigManager {
             lowBatteryReminderEnabled = directLowBatteryReminderEnabled ?: config.lowBatteryReminderEnabled,
             multiBatteryMask = directMultiBatteryMask.takeIf { it != Int.MIN_VALUE } ?: config.multiBatteryMask,
             bottomPopupEnabled = directBottomPopupEnabled ?: config.bottomPopupEnabled,
+            l2hcEnabled = directL2hcEnabled ?: config.l2hcEnabled,
+            l2hcBitrateKbps = directL2hcBitrateKbps.takeIf { it != Int.MIN_VALUE } ?: config.l2hcBitrateKbps,
+            l2hcSampleRate96k = directL2hcSampleRate96k ?: config.l2hcSampleRate96k,
         ).normalized()
     }
 
@@ -224,7 +288,17 @@ object ConfigManager {
         notificationClickAction = notificationClickAction.normalizedNotificationClickAction(),
         moreClickAction = moreClickAction.normalizedMoreClickAction(),
         multiBatteryMask = multiBatteryMask and MULTI_BATTERY_MASK_MAX,
+        l2hcBitrateKbps = l2hcBitrateKbps.normalizedL2hcBitrateKbps(),
     )
+
+    internal fun Int.normalizedL2hcBitrateKbps(): Int = when (this) {
+        L2hcConstants.BITRATE_ADAPTIVE,
+        L2hcConstants.BITRATE_320,
+        L2hcConstants.BITRATE_640,
+        L2hcConstants.BITRATE_960,
+        -> this
+        else -> L2hcConstants.BITRATE_ADAPTIVE
+    }
 
     internal fun Int.normalizedNotificationClickAction(): Int = when (this) {
         NOTIFICATION_CLICK_SYSTEM_SETTINGS,
@@ -299,6 +373,15 @@ object ConfigManager {
                     "bottomPopupEnabled=${oldConfig.bottomPopupEnabled}->" +
                         newConfig.bottomPopupEnabled,
                 )
+            }
+            if (oldConfig.l2hcEnabled != newConfig.l2hcEnabled) {
+                add("l2hcEnabled=${oldConfig.l2hcEnabled}->${newConfig.l2hcEnabled}")
+            }
+            if (oldConfig.l2hcBitrateKbps != newConfig.l2hcBitrateKbps) {
+                add("l2hcBitrateKbps=${oldConfig.l2hcBitrateKbps}->${newConfig.l2hcBitrateKbps}")
+            }
+            if (oldConfig.l2hcSampleRate96k != newConfig.l2hcSampleRate96k) {
+                add("l2hcSampleRate96k=${oldConfig.l2hcSampleRate96k}->${newConfig.l2hcSampleRate96k}")
             }
         }
     }

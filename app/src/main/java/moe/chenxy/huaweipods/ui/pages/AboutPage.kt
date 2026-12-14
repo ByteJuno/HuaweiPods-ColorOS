@@ -274,7 +274,6 @@ fun AboutPage(
                             title = stringResource(R.string.changelog),
                             summary = stringResource(R.string.changelog_summary),
                             icon = MiuixIcons.Info,
-                            trailingIcon = MiuixIcons.Link,
                             onClick = onOpenChangelog,
                         )
                         AboutLinkRow(

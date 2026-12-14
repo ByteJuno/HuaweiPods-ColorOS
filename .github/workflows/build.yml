@@ -44,6 +44,13 @@ jobs:
       - name: Grant execute permission
         run: chmod +x gradlew
 
+      - name: Ensure Android NDK and CMake
+        run: |
+          SDKMANAGER=$(ls -d "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager 2>/dev/null | head -1 || true)
+          if [ -n "$SDKMANAGER" ]; then
+            yes | "$SDKMANAGER" "ndk;27.2.12479018" "cmake;3.22.1" > /dev/null || true
+          fi
+
       - name: Verify and build release APK
         run: ./gradlew :app:testDebugUnitTest :app:lintDebug :app:assembleRelease
 

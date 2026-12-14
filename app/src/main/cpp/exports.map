@@ -1,0 +1,6 @@
+{
+  global:
+    native_init;
+    Java_moe_chenxy_huaweipods_l2hc_L2hcNative_*;
+  local: *;
+};

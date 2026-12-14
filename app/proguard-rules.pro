@@ -18,3 +18,6 @@
 
 # Keep Parcelable data classes (used in broadcast extras)
 -keep class moe.chenxy.huaweipods.utils.miuiStrongToast.data.** { *; }
+
+# Keep L2HC JNI bridge class and native methods
+-keep class moe.chenxy.huaweipods.l2hc.L2hcNative { *; }

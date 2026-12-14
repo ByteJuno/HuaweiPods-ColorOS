@@ -1,5 +1,6 @@
 package moe.chenxy.huaweipods.hook
 
+import java.io.ByteArrayOutputStream
 import moe.chenxy.huaweipods.BuildConfig
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -73,5 +74,88 @@ class ColorOsAccessoryFrameworkHookTest {
         assertNull(ColorOsAccessoryPopupBridge.popupFallbackDrawableFromMarker(marker))
         assertFalse(ColorOsAccessoryPopupBridge.isHuaweiPodsMarker("com.oplus.melody|box.png"))
         assertFalse(ColorOsAccessoryPopupBridge.isHuaweiPodsMarker(null))
+    }
+
+    @Test
+    fun `parses obfuscated BaseViewData protobuf wire bytes for plugin package and title`() {
+        val marker = ColorOsAccessoryPopupBridge.popupMarkerPackageName(
+            "30_A9_98_CB_C4_54_00014B_13_box.png",
+            "img_box",
+        )
+        val pluginBytes = protoMessage {
+            writeString(1, marker)
+            writeString(2, "notif_title")
+            writeVarintField(5, 1L)
+            writeString(4, "HUAWEI FreeClip")
+        }
+        val baseBytes = protoMessage {
+            writeString(1, "ble-tag")
+            writeVarintField(2, 13L)
+            writeBytesField(4, pluginBytes)
+        }
+
+        val card = ColorOsAccessoryFrameworkHook.parsePopupCardFromBaseViewData(baseBytes)
+
+        assertEquals(ColorOsAccessoryFrameworkHook.PopupCard(marker, "HUAWEI FreeClip"), card)
+    }
+
+    @Test
+    fun `returns null when BaseViewData omits pluginViewData`() {
+        val baseBytes = protoMessage {
+            writeString(1, "ble-tag")
+            writeVarintField(2, 7L)
+        }
+
+        assertNull(ColorOsAccessoryFrameworkHook.parsePopupCardFromBaseViewData(baseBytes))
+    }
+
+    @Test
+    fun `returns null for truncated or corrupt BaseViewData wire bytes`() {
+        val truncatedLengthField = byteArrayOf(
+            ((4 shl 3) or 2).toByte(),
+            10,
+            0x0a,
+            0x01,
+        )
+        val truncatedVarint = byteArrayOf(
+            ((2 shl 3) or 0).toByte(),
+            0x80.toByte(),
+        )
+
+        assertNull(ColorOsAccessoryFrameworkHook.parsePopupCardFromBaseViewData(truncatedLengthField))
+        assertNull(ColorOsAccessoryFrameworkHook.parsePopupCardFromBaseViewData(truncatedVarint))
+    }
+
+    private fun protoMessage(block: ProtoWriter.() -> Unit): ByteArray =
+        ProtoWriter().apply(block).toByteArray()
+
+    private class ProtoWriter {
+        private val out = ByteArrayOutputStream()
+
+        fun writeVarintField(fieldNumber: Int, value: Long) {
+            writeVarint(((fieldNumber shl 3) or 0).toLong())
+            writeVarint(value)
+        }
+
+        fun writeString(fieldNumber: Int, value: String) {
+            writeBytesField(fieldNumber, value.toByteArray(Charsets.UTF_8))
+        }
+
+        fun writeBytesField(fieldNumber: Int, payload: ByteArray) {
+            writeVarint(((fieldNumber shl 3) or 2).toLong())
+            writeVarint(payload.size.toLong())
+            out.write(payload)
+        }
+
+        fun toByteArray(): ByteArray = out.toByteArray()
+
+        private fun writeVarint(raw: Long) {
+            var v = raw
+            while ((v and 0x7FL.inv()) != 0L) {
+                out.write(((v.toInt() and 0x7F) or 0x80))
+                v = v ushr 7
+            }
+            out.write(v.toInt() and 0x7F)
+        }
     }
 }

@@ -1,0 +1,52 @@
+// 作者：LostMyMind
+#pragma once
+
+// 序列化后的 L2HC 源会话：把栈给的 packed 24-bit PCM 累积成编码块，
+// 驱动华为的 libl2hcV2 编码器，并通过 L2HC packetizer 把每帧交给栈的
+// enqueue 回调。全插件共用一个会话，和 SSC、AAC-ELD 一样
+// （栈同一时刻只跑一个源编码器）。
+
+#include "a2dp_types.h"
+#include "codec_plugin.h"
+
+namespace l2hc {
+
+// 绑定 vendor 编码器，返回栈使用的八槽接口。
+// 当 libl2hcV2.so 或其入口点不可用时返回 nullptr。
+const port::EncoderInterface* bind(const port::StackApi& stack);
+
+// 来自开发者选项的码率档位：0 自适应（从 960 kbps 起，遇 ACL 拥塞沿
+// 960/640/320/192 阶梯降档），1/2/3/4 固定 960/640/320/192 kbps。
+// 对正在播放的流立即生效，下次编码器初始化也生效。
+void set_quality_mode(uint32_t mode);
+// Fixed bitrate override from HuaweiPods Settings (0 = adaptive/use quality_mode, >0 = kbps).
+void set_target_bitrate_kbps(uint32_t kbps);
+// 当前码率（bps），由 codec table 上报。
+int32_t current_bitrate_bps();
+
+// 协商出的码率阶梯快照（kbps，从高到低），供开发者选项显示真实档位值。
+// 返回写入的元素个数，最多写 capacity 个。
+size_t bitrate_ladder_snapshot(uint16_t* out, size_t capacity);
+// 当前自适应实际码率（kbps）。
+uint32_t active_bitrate_kbps();
+// 距最近一帧输出的毫秒数；从未出帧返回 0xffffffff。
+// 用于判断采样率切换后 reconfig 是否让音频恢复（帧持续输出）。
+uint32_t ms_since_last_frame();
+
+// 开发者选项的显示档位角色。显示表由「耳机声明的档位 + 固定 320/640/960
+// 中未声明的超频档」去重后生成，角色由档位在声明集合里的位置决定。
+enum DisplayRole : uint32_t {
+    kRoleAdaptive = 0,       // 自适应（mode 0，始终第一项）
+    kRoleConnection = 1,     // 偏重连接质量（声明档位里最低的）
+    kRoleBalanced = 2,       // 兼顾音频和连接质量（声明档位的中间项）
+    kRoleQuality = 3,        // 偏重音频质量（声明档位里最高的）
+    kRoleOverclock = 4,      // 超频档位（耳机未声明的固定 320/640/960）
+};
+// 显示表快照：成对写入 (role, kbps)，第一项恒为 (kRoleAdaptive, 最高档 kbps)。
+// 返回写入的*项数*（role/kbps 对），最多 capacity 对。Settings 用同一张表渲染，
+// 蓝牙侧 mode 直接索引它，保证显示与生效码率一一对应。
+size_t display_entries_snapshot(uint32_t* out, size_t capacity);
+// 显示表第 mode 项的 kbps（mode 0 = 自适应，返回自适应起点码率）。
+uint32_t bitrate_for_display_mode(uint32_t mode);
+
+}  // namespace l2hc

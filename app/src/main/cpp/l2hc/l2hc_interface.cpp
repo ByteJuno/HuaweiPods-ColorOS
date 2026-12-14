@@ -1,0 +1,552 @@
+// 作者：LostMyMind
+// L2HC 源编码器接口，形状仿照 SSC：一个 bind() 包装 vendor 编码器并返回
+// EncoderInterface；init/cleanup/send_frames 累积 PCM 并把包 enqueue。
+// 这里不挂钩任何栈内部逻辑 —— 握手在它自己的独立模块里，bind 时安装。
+//
+
+#include "l2hc_interface.h"
+
+#include <string.h>
+#include <time.h>
+
+#include "codec_object.h"
+#include "l2hc_codec_info.h"
+#include "l2hc_packet.h"
+#include "l2hc_vendor.h"
+#include "port_api.h"
+
+namespace l2hc {
+namespace {
+
+using port::info;
+using port::Read;
+using port::Enqueue;
+using port::Allocate;
+
+constexpr uint32_t kChannels = 2;
+constexpr uint32_t kBits = 24;
+constexpr uint32_t kBytesPerSample = kBits / 8;
+constexpr uint32_t kIntervalMs = 10;
+
+// 码率（kbps）。阶梯不是固定的，而是由*协商到的码率掩码*生成：
+// 掩码的档位表见 l2hc_codec_info.h（bit4..bit11 = 96/144/192/256/320/528/640/960）。
+// 耳机通告 0x0160 = {144,192,320}，所以阶梯就是 320/192/144。
+//
+// 为什么要绑在掩码上：线上宣告的码率字段是掩码，编码器必须落在掩码内。
+// 之前编码器固定跑 960 kbps，而宣告的是 0x0160（最高 320 kbps）——
+// 对方按 320 kbps 的解码器收到 960 kbps 的码流，只能出静音。
+// 参考抓包（华为真机 / 小米真机，都有声）里，实际流恰好是掩码里的最高档
+// 320 kbps：400 字节/帧，RTP 包 413 字节。
+//
+// 开发者档位：0 = 自适应（从阶梯最高档起步，遇 ACL 拥塞沿阶梯降档，
+// 长时间干净后恢复），1/2/3/4 = 阶梯的第 1/2/3/4 档。
+// 阶梯来自对方的掩码，所以开发者选项里的档位永远合法。
+//
+uint16_t g_ladder[kBitrateLadderSize];
+uint32_t g_ladder_size = 0;
+
+// 最近一次成功 emit 一帧的单调时刻（微秒，0=从未出帧）。
+// 供 Java 判断采样率切换后 reconfig 是否自愈：若切完后持续有新帧，
+// 说明音频已恢复，不必再走物理断连重连（后者中断 2-3 秒更慢）。
+uint64_t g_last_emit_us = 0;
+
+// 自适应（档位 0）调参。源每 slot 写 10 ms 帧；一次 AVDT_WriteReq 失败
+// 意味着 ACL 写路径拥塞。持续失败就快速降档，长时间无失败才升一档。
+//
+constexpr uint32_t kAbrEvalMs = 1000;      // 每秒评估一次失败差值与队列堆积
+constexpr uint32_t kAbrDownFails = 3;      // 窗口内 >=3 次失败 => 降档
+constexpr uint32_t kAbrUpTicks = 30;       // 30 秒零失败且队列平稳才允许升档
+constexpr uint64_t kAbrCooldownUs = 60ULL * 1000 * 1000;  // 降档后 60 秒冷却
+constexpr size_t kAbrQueueWarn = 6;        // 60 ms TX 队列堆积阈值
+constexpr uint32_t kAbrQueueWarnTicks = 15;   // 1 秒窗口内累计 150 ms 堆积 => 降档
+constexpr size_t kAbrQueuePanic = 12;      // 120 ms TX 队列堆积阈值
+constexpr uint32_t kAbrQueuePanicTicks = 3;   // 连续 3 个 tick >=12 => 立即降档
+constexpr size_t kAbrQueueEmergency = 20;  // 200 ms TX 队列堆积 => 紧急降档
+constexpr size_t kAbrQueueCleanMax = 2;    // 允许升档的峰值队列上限
+constexpr uint64_t kAbrStepDownHoldoffUs = 2ULL * 1000 * 1000;  // 连续降档最小间隔 2 秒
+constexpr uint64_t kJitterToleranceUs = 2000; // 2 ms 定时抖动容差
+
+// 阶梯没建起来（还没有协商结果）时的兜底：参考抓包的 320 kbps。
+constexpr uint32_t kFallbackBitrate = 320;
+
+// 用协商到的掩码重建阶梯。掩码为空时退回 320 kbps 一档。
+void build_ladder(uint16_t mask) {
+    g_ladder_size = static_cast<uint32_t>(bitrate_ladder(mask, g_ladder, kBitrateLadderSize));
+    if (g_ladder_size == 0) {
+        g_ladder[0] = static_cast<uint16_t>(kFallbackBitrate);
+        g_ladder_size = 1;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 开发者选项的显示表。
+//
+// 显示集合 = 耳机声明的所有档位 + {320, 640, 960} 中未声明的固定档，去重。
+// 声明档位按其在声明集合中的位置命名：最低=连接、最高=质量、中间=兼顾；
+// 只有一档时叫连接质量，两档时无「兼顾」。未声明的固定档=超频档位。
+// 第一项恒为自适应，起点取声明集合的最高档（不取超频档，避免默认就超频）。
+//
+// 显示表与 mode 一一对应：mode N 就是 display[N]，N 越大码率越高。
+// 用户选超频档会真跑该值（承担对方解码器不支持而静音的风险，已确认）。
+constexpr uint32_t kDisplayCapacity = 16;  // role+kbps 对数上限
+uint32_t g_display[kDisplayCapacity][2];  // [i][0]=role, [i][1]=kbps
+uint32_t g_display_size = 0;
+
+// 固定的三个「知名档」，无论耳机是否声明都会出现在显示表里（未声明=超频）。
+constexpr uint16_t kFixedTiers[] = {320, 640, 960};
+constexpr size_t kFixedTierCount = sizeof(kFixedTiers) / sizeof(kFixedTiers[0]);
+
+bool ladder_has(uint16_t kbps) {
+    for (uint32_t i = 0; i < g_ladder_size; ++i)
+        if (g_ladder[i] == kbps) return true;
+    return false;
+}
+
+void add_display(uint32_t role, uint16_t kbps) {
+    if (g_display_size >= kDisplayCapacity) return;
+    // 第 0 项自适应不参与去重（它的 kbps 只是起点展示，与具体档位同值也保留）。
+    // 具体档位之间按码率去重：原生档先加入，超频档因此自动被挡掉。
+    for (uint32_t i = 1; i < g_display_size; ++i)
+        if (g_display[i][1] == kbps) return;
+    g_display[g_display_size][0] = role;
+    g_display[g_display_size][1] = kbps;
+    ++g_display_size;
+}
+
+void build_display() {
+    g_display_size = 0;
+    // 第 0 项恒为自适应，kbps 记声明集合最高档（自适应起点）。
+    add_display(kRoleAdaptive, g_ladder_size ? g_ladder[0] : kFallbackBitrate);
+    // g_ladder 从高到低；声明档位的角色按位置定。
+    // 只有一档 → 连接质量；两档 → [最高=质量, 最低=连接]；
+    // 三档及以上 → 最高=质量、最低=连接、中间=兼顾。
+    const uint32_t n = g_ladder_size;
+    for (uint32_t i = 0; i < n; ++i) {
+        uint32_t role;
+        if (n == 1) role = kRoleConnection;
+        else if (i == 0) role = kRoleQuality;
+        else if (i + 1 == n) role = kRoleConnection;
+        else role = kRoleBalanced;
+        add_display(role, g_ladder[i]);
+    }
+    // 固定档里未声明的补成超频档（从低到高，保证显示表整体码率递增）。
+    for (size_t j = 0; j < kFixedTierCount; ++j) {
+        if (!ladder_has(kFixedTiers[j]))
+            add_display(kRoleOverclock, kFixedTiers[j]);
+    }
+    // 第 1 项起按 kbps 升序排列（第 0 项自适应固定不动）。
+    // 简单插入排序，条目极少（<=16）。
+    for (uint32_t i = 2; i < g_display_size; ++i) {
+        for (uint32_t k = i; k > 1 && g_display[k][1] < g_display[k - 1][1]; --k) {
+            uint32_t r = g_display[k][0], b = g_display[k][1];
+            g_display[k][0] = g_display[k - 1][0];
+            g_display[k][1] = g_display[k - 1][1];
+            g_display[k - 1][0] = r;
+            g_display[k - 1][1] = b;
+        }
+    }
+}
+
+uint32_t bitrate_for_mode(uint32_t mode) {
+    if (g_display_size == 0) return kFallbackBitrate;
+    uint32_t index = mode < g_display_size ? mode : g_display_size - 1;
+    return g_display[index][1];
+}
+
+// 一个 10 ms 的 PCM 块，packed 24-bit 立体声。96 kHz 下是 960*2*3 = 5760
+// 字节。kMaxFrameBytes 限制的是*压缩后*的帧，不是原始 PCM，
+// 所以暂存缓冲单独按余量分配。
+constexpr uint32_t kMaxPcmBytes = 960 * 2 * 3;
+alignas(8) uint8_t pcm[kMaxPcmBytes + 64];
+uint32_t pcm_fill;
+
+Read read_pcm;
+Enqueue enqueue;
+Allocate allocate = nullptr;
+Packetizer packets;
+uint32_t sample_rate;
+uint32_t frame_samples;
+uint32_t block_bytes;
+uint64_t previous_tick;
+uint64_t pacing_clock;      // 单调发送时钟，不受栈 tick 抖动影响
+uint32_t catchup_frames;    // 诊断：在补帧 tick 里发出的帧数
+bool faulted;
+uint32_t quality_mode = 0;  // 原子：由控制线程写
+uint32_t target_bitrate_override = 0;  // 0 = 走 quality_mode，>0 = HuaweiPods 设置锁定码率
+// 自适应码率状态（仅档位 0）。active_bitrate 是编码器实际运行的速率，
+// 也是 current_bitrate_bps() 上报的值。
+uint32_t active_bitrate = kFallbackBitrate;  // 原子
+uint32_t ladder_index = 0;                   // g_ladder 的索引
+uint32_t abr_last_fail;                 // 上次评估时的 enqueue_fail + write_req_fail 快照
+uint64_t abr_last_eval;                 // 上次评估的单调时间
+uint32_t abr_clean_ticks;               // 连续无写失败且无堆积的 1 秒窗口数
+uint64_t abr_last_down;                 // 上次降档的时间
+size_t tx_queue_len = 0;                // 最近一次栈回调传入的 A2DP TX 队列深度
+size_t abr_peak_queue = 0;              // 1 秒窗口内 TX 队列峰值
+uint32_t abr_high_ticks = 0;            // 1 秒窗口内达到 kAbrQueueWarn 的 tick 数
+uint32_t abr_panic_ticks = 0;           // 连续达到 kAbrQueuePanic 的 tick 数
+bool abr_reset_pending = false;         // 控制线程通知编码线程重置 ABR 状态
+
+uint64_t now_us() {
+    timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return static_cast<uint64_t>(ts.tv_sec) * 1000000ULL +
+           static_cast<uint64_t>(ts.tv_nsec) / 1000ULL;
+}
+
+// 周期性 pacing 遥测的帧计数（每 1024 帧打点一次）。
+uint32_t raw_read_logs;
+
+void reset() {
+    pcm_fill = 0;
+    previous_tick = 0;
+    pacing_clock = 0;
+    catchup_frames = 0;
+    faulted = false;
+    tx_queue_len = 0;
+    abr_peak_queue = 0;
+    abr_high_ticks = 0;
+    abr_panic_ticks = 0;
+    abr_last_eval = 0;
+    abr_last_fail = 0;
+    abr_clean_ticks = 0;
+    abr_last_down = 0;
+    __atomic_store_n(&abr_reset_pending, false, __ATOMIC_RELAXED);
+    packets.reset();
+}
+
+// 把一个码率应用到活编码器。由 init()、ABR tick 和 set_quality_mode() 调用。
+// 在任何帧边界都安全：只有压缩帧长度变化，PCM 块大小和 MTU 不变。
+//
+void apply_bitrate(uint32_t kbps) {
+    // 编码器还没初始化时（frame_samples == 0）不要去配置 vendor 编码器：
+    // 那是 Java 层在建立连接前设置质量档位，采样率与帧长都还不完整，
+    // vendor 会直接拒绝。init() 之后会用同样的码率正式配置一次。
+    bool ok = (vendor_ready() && frame_samples != 0)
+            ? vendor_configure(sample_rate, kBits, kChannels, frame_samples,
+                               static_cast<int>(kbps))
+            : true;
+    if (ok) __atomic_store_n(&active_bitrate, kbps, __ATOMIC_RELAXED);
+    info("l2hc_bitrate", static_cast<int>(kbps), static_cast<int>(ladder_index));
+}
+
+bool step_down_abr(uint64_t now, uint32_t fails) {
+    if (ladder_index + 1 >= g_ladder_size) return false;
+    if (abr_last_down != 0 && (now - abr_last_down) < kAbrStepDownHoldoffUs) return false;
+    ++ladder_index;
+    abr_last_down = now;
+    abr_clean_ticks = 0;
+    abr_peak_queue = 0;
+    abr_high_ticks = 0;
+    abr_panic_ticks = 0;
+    abr_last_eval = now;
+    abr_last_fail = fails;
+    const uint32_t next_kbps = g_ladder[ladder_index];
+    apply_bitrate(next_kbps);
+    info("l2hc_abr_down", static_cast<int>(next_kbps), static_cast<int>(tx_queue_len));
+    return true;
+}
+
+// 自适应模式（0）：根据 A2DP TX 队列堆积及 ACL/AVDT 写失败沿阶梯降档，
+// 长时间队列平稳且零失败才升一档。固定档位或手动锁定码率不受影响。
+void abr_evaluate(uint64_t now) {
+    if (__atomic_load_n(&target_bitrate_override, __ATOMIC_RELAXED) != 0) return;
+    const uint32_t mode = __atomic_load_n(&quality_mode, __ATOMIC_RELAXED);
+    if (mode != 0) return;
+    if (__atomic_exchange_n(&abr_reset_pending, false, __ATOMIC_ACQ_REL)) {
+        ladder_index = 0;
+        abr_last_eval = 0;
+        abr_peak_queue = 0;
+        abr_high_ticks = 0;
+        abr_panic_ticks = 0;
+        abr_clean_ticks = 0;
+        abr_last_down = 0;
+    }
+    const uint32_t fails = packets.enqueue_fail() + port::write_req_fail_count();
+    if (abr_last_eval == 0) {
+        abr_last_eval = now;
+        abr_last_fail = fails;
+        abr_peak_queue = 0;
+        abr_high_ticks = 0;
+        return;
+    }
+    if (tx_queue_len >= kAbrQueueEmergency || abr_panic_ticks >= kAbrQueuePanicTicks) {
+        step_down_abr(now, fails);
+        return;
+    }
+    if (now - abr_last_eval < kAbrEvalMs * 1000) return;
+    const uint32_t delta = fails >= abr_last_fail ? fails - abr_last_fail : 0;
+    const size_t peak = abr_peak_queue;
+    const uint32_t high = abr_high_ticks;
+    abr_last_eval = now;
+    abr_last_fail = fails;
+    abr_peak_queue = 0;
+    abr_high_ticks = 0;
+    if (delta >= kAbrDownFails || high >= kAbrQueueWarnTicks) {
+        step_down_abr(now, fails);
+    } else if (delta == 0 && peak <= kAbrQueueCleanMax) {
+        if (++abr_clean_ticks >= kAbrUpTicks &&
+            (abr_last_down == 0 || (now - abr_last_down) >= kAbrCooldownUs) &&
+            ladder_index > 0) {
+            --ladder_index;
+            abr_clean_ticks = 0;
+            const uint32_t next_kbps = g_ladder[ladder_index];
+            apply_bitrate(next_kbps);
+            info("l2hc_abr_up", static_cast<int>(next_kbps), static_cast<int>(peak));
+        }
+    } else {
+        abr_clean_ticks = 0;
+    }
+}
+
+void cleanup() {
+    vendor_close();
+    read_pcm = nullptr;
+    enqueue = nullptr;
+    sample_rate = 0;
+    reset();
+}
+
+uint32_t codec_rate(void* codec) {
+    // 从解析出的 CIE 读单热 rate 掩码，而不是固定偏移。
+    // select_codec() 现在把带框的配置（[0x0c][0x00][12字节CIE]）存进
+    // kOta，让栈发出合法的 SET_CONFIGURATION；这会让 CIE 偏移 2 字节，
+    // 于是字面的 kOta[8] 落在 codec-id 低字节（0x4c）上，
+    // 它的 0x08 位被误读为 legacy 96k 掩码 —— 结果是编码器按 96 kHz 配置，
+    // 而线上配置写的是 48 kHz。对方随后在约 4.5 秒时关闭码流。
+    // parse() 会扫描 0xFF 标记，对带框和裸 12 字节布局都适用。
+    //
+    Info parsed;
+    if (!codec || !parse(port::codec_object::field(codec, port::codec_object::kOta), &parsed))
+        return 48000;
+    // 按 CIE 单热掩码精确翻译 4 档（44100/48000/88200/96000）；
+    // 不支持的位（如 0x01=32k）或解析失败回落到 48k。
+    uint32_t rate = rate_from_mask(parsed.rate_mask);
+    return rate ? rate : 48000;
+}
+
+// 协商到的码率掩码。它和采样率来自同一块 CIE —— 线上宣告什么，
+// 编码器就必须在什么范围里跑。
+uint16_t codec_bitrate_mask(void* codec) {
+    if (!codec) return kDefaultBitrateMask;
+    Info parsed;
+    if (!parse(port::codec_object::field(codec, port::codec_object::kOta), &parsed))
+        return kDefaultBitrateMask;
+    return max_bitrate(parsed.bitrate) ? parsed.bitrate : kDefaultBitrateMask;
+}
+
+void init(const port::PeerParams* peer, void* codec, Read read, Enqueue write) {
+    cleanup();
+    if (!vendor_open()) return;
+    sample_rate = codec_rate(codec);
+    frame_samples = sample_rate >= 88200 ? 960 : 480;
+    block_bytes = frame_samples * kChannels * kBytesPerSample;
+    const uint16_t mtu = peer && peer->mtu >= 128 ? peer->mtu : 672;
+    // 码率阶梯由协商到的掩码生成；显示表 = 声明档位 + 未声明的固定档(超频)。
+    build_ladder(codec_bitrate_mask(codec));
+    build_display();
+    const uint32_t override_kbps = __atomic_load_n(&target_bitrate_override, __ATOMIC_RELAXED);
+    const uint32_t bitrate = override_kbps != 0
+                                 ? override_kbps
+                                 : bitrate_for_mode(__atomic_load_n(&quality_mode, __ATOMIC_RELAXED));
+    if (!vendor_configure(sample_rate, static_cast<int>(kBits), static_cast<int>(kChannels),
+                          static_cast<int>(frame_samples), static_cast<int>(bitrate))) {
+        cleanup();
+        return;
+    }
+    read_pcm = read;
+    enqueue = write;
+    packets = Packetizer(mtu, allocate, write);
+    port::note_encoder_rate(sample_rate);
+    // 每个会话从档位的基准速率起步；自适应沿最高档向下走，固定档原地不动。
+    //
+    ladder_index = 0;
+    __atomic_store_n(&active_bitrate, bitrate, __ATOMIC_RELAXED);
+    reset();
+    info("l2hc_encoder_init", static_cast<int>(sample_rate), static_cast<int>(frame_samples));
+    // 协商结果单独打一行，便于核对「宣告的」与「实跑的」是否一致。
+    info("l2hc_encoder_bitrate", static_cast<int>(bitrate),
+         static_cast<int>(codec_bitrate_mask(codec)));
+}
+
+uint64_t interval_ms() { return kIntervalMs; }
+int effective_frame_size() { return static_cast<int>(packets.capacity()); }
+
+void send_frames(uint64_t /*timestamp_us*/) {
+    // 现在按单调墙钟做 pacing；故意忽略栈的 timestamp 参数，
+    // 因为它 19 ms 的抖动会造成欠载。
+    if (!vendor_ready() || !read_pcm || !enqueue || faulted) return;
+    if (block_bytes == 0 || block_bytes > sizeof(pcm)) return;
+
+    // Android 17 的 A2DP enqueue tick 并不是稳定的 10 ms：实测约 92 次/秒，
+    // 每约 13 个 tick 有一个 19 ms 的空档（logcat 与 btsnoop 一致）。
+    // 因此每次回调发一帧只会得到约 92 帧/秒，而 RTP 每帧推进 480 采样 ->
+    // 约 44.7k 采样/秒，低于对方的 48 kHz 时钟。
+    // 这 7% 的缺口每隔几秒就把耳机 jitter buffer 抽空
+    // （就是听到的「每 4 秒断一下」）。
+    //
+    // 改成按单调墙钟 pacing：每次回调按实际经过的 10 ms slot 数发帧。
+    // 栈在漏掉的 tick 上没读，FMQ 里多缓冲的 PCM 正好拿来补上。
+    // 由于 AudioTrack 是实时写入，这会精确收敛到 100 帧/秒 = 48 kHz，
+    // 而且绝不会给没发出的音频推进 RTP。
+    //
+    const uint64_t now = now_us();
+    const uint64_t slot = static_cast<uint64_t>(kIntervalMs) * 1000;
+    uint32_t due = 0;
+    if (pacing_clock == 0) {
+        pacing_clock = now >= slot ? now - slot : 0;
+        due = 1;
+    } else {
+        const int64_t delta = static_cast<int64_t>(now) - static_cast<int64_t>(pacing_clock);
+        if (delta > 100 * 1000 || delta < -100 * 1000) {
+            // 长时间停顿或时钟回跳：重新锚定到当前时刻，只发一帧新鲜帧。
+            pacing_clock = now >= slot ? now - slot : 0;
+            due = 1;
+        } else if (delta < static_cast<int64_t>(slot - kJitterToleranceUs)) {
+            return;
+        } else {
+            due = static_cast<uint32_t>((static_cast<uint64_t>(delta) + kJitterToleranceUs) / slot);
+        }
+    }
+    if (due == 0) return;
+    if (due > 4) due = 4;  // 限制单次回调的补帧量
+
+    uint32_t emitted = 0;
+    for (uint32_t i = 0; i < due; ++i) {
+        if (pcm_fill < block_bytes) {
+            const uint32_t want = block_bytes - pcm_fill;
+            const uint32_t got = read_pcm(pcm + pcm_fill, want);
+            if (got > want) {  // 绝不信任外部回调返回的计数
+                faulted = true;
+                return;
+            }
+            ++raw_read_logs;  // pacing 遥测的帧计数
+            pcm_fill += got;
+            if (pcm_fill < block_bytes) break;  // 真的短读：保留部分数据，不推进时钟
+        }
+
+        alignas(8) uint8_t out[kMaxFrameBytes];
+        const int size = vendor_encode(pcm, block_bytes, out, sizeof(out));
+        pcm_fill = 0;
+        if (size <= 0) {
+            faulted = true;
+            info("l2hc_encode_error", size, 0);
+            return;
+        }
+        if (!packets.emit(out, static_cast<size_t>(size), block_bytes, frame_samples)) {
+            faulted = true;
+            info("l2hc_emit_error", size, 0);
+            return;
+        }
+        ++emitted;
+        __atomic_store_n(&g_last_emit_us, now, __ATOMIC_RELAXED);
+    }
+
+    // 按实际上线的帧数推进。如果 PCM 短读让我们提前停下，
+    // pacing_clock 会滞后，下次回调补上 —— RTP 时间绝不会记到未发出的音频上。
+    //
+    if (emitted) {
+        pacing_clock += static_cast<uint64_t>(emitted) * slot;
+        catchup_frames += (emitted - 1);
+        // 周期性 pacing 遥测：健康流收敛后 catchup 应接近零；
+        // 数值很大说明栈仍在跳 tick，补帧正在起作用。
+        //
+        if ((raw_read_logs & 0x3ff) == 0)
+            info("pacing", static_cast<int>(emitted), static_cast<int>(catchup_frames));
+        // 自适应码率只在音频真正流动时起作用。
+        abr_evaluate(now);
+    }
+}
+
+void set_transmit_queue_length(size_t queue_length) {
+    tx_queue_len = queue_length;
+    if (queue_length > abr_peak_queue) abr_peak_queue = queue_length;
+    if (queue_length >= kAbrQueueWarn) ++abr_high_ticks;
+    if (queue_length >= kAbrQueuePanic) ++abr_panic_ticks;
+    else abr_panic_ticks = 0;
+}
+
+const port::EncoderInterface kInterface{
+    init, cleanup, reset, reset, interval_ms, effective_frame_size,
+    send_frames, set_transmit_queue_length,
+};
+
+}  // namespace
+
+void set_quality_mode(uint32_t mode) {
+    // 显示表条目数可变（声明档 + 超频档），上限由容量约束；越界回自适应。
+    const uint32_t safe = mode < kDisplayCapacity ? mode : 0U;
+    __atomic_store_n(&quality_mode, safe, __ATOMIC_RELAXED);
+    // 当流正在播放时，开发者选项的改动应当无需重连就能听到。
+    // 重置自适应状态并立即应用新的基准速率；下次会话 init() 也会重新应用。
+    //
+    __atomic_store_n(&ladder_index, 0U, __ATOMIC_RELAXED);
+    __atomic_store_n(&abr_reset_pending, true, __ATOMIC_RELEASE);
+    if (vendor_ready()) apply_bitrate(bitrate_for_mode(safe));
+}
+
+void set_target_bitrate_kbps(uint32_t kbps) {
+    __atomic_store_n(&target_bitrate_override, kbps, __ATOMIC_RELAXED);
+    __atomic_store_n(&ladder_index, 0U, __ATOMIC_RELAXED);
+    __atomic_store_n(&abr_reset_pending, true, __ATOMIC_RELEASE);
+    if (vendor_ready()) {
+        const uint32_t next_kbps =
+            kbps != 0 ? kbps : bitrate_for_mode(__atomic_load_n(&quality_mode, __ATOMIC_RELAXED));
+        apply_bitrate(next_kbps);
+    }
+}
+
+int32_t current_bitrate_bps() {
+    return static_cast<int32_t>(__atomic_load_n(&active_bitrate, __ATOMIC_RELAXED)) * 1000;
+}
+
+size_t bitrate_ladder_snapshot(uint16_t* out, size_t capacity) {
+    const uint32_t n = g_ladder_size;
+    const size_t count = n < capacity ? static_cast<size_t>(n) : capacity;
+    if (out) {
+        for (size_t i = 0; i < count; ++i) out[i] = g_ladder[i];
+    }
+    return count;
+}
+
+size_t display_entries_snapshot(uint32_t* out, size_t capacity) {
+    const size_t count = g_display_size < capacity ? static_cast<size_t>(g_display_size) : capacity;
+    for (size_t i = 0; i < count; ++i) {
+        out[i * 2] = g_display[i][0];
+        out[i * 2 + 1] = g_display[i][1];
+    }
+    return count;  // 项数；调用方按 2*count 读 uint32
+}
+
+uint32_t bitrate_for_display_mode(uint32_t mode) {
+    if (g_display_size == 0) return kFallbackBitrate;
+    uint32_t index = mode < g_display_size ? mode : g_display_size - 1;
+    return g_display[index][1];
+}
+
+uint32_t active_bitrate_kbps() {
+    return __atomic_load_n(&active_bitrate, __ATOMIC_RELAXED);
+}
+
+// 距最近一帧输出的毫秒数；从未出帧返回 0xffffffff。
+// Java 在采样率切换后轮询：数值持续很小说明 reconfig 已自愈，
+// 长时间不回落说明栈停了 PCM 采集线程、需要物理重连兜底。
+uint32_t ms_since_last_frame() {
+    const uint64_t last = __atomic_load_n(&g_last_emit_us, __ATOMIC_RELAXED);
+    if (last == 0) return 0xffffffffu;
+    const uint64_t now = now_us();
+    if (now <= last) return 0;
+    const uint64_t delta_ms = (now - last) / 1000;
+    return delta_ms > 0xffffffffull ? 0xffffffffu : static_cast<uint32_t>(delta_ms);
+}
+
+const port::EncoderInterface* bind(const port::StackApi& stack) {
+    if (!stack.allocate || !vendor_open()) {
+        info("l2hc_vendor_unavailable", 0, 0);
+        return nullptr;
+    }
+    allocate = stack.allocate;
+    return &kInterface;
+}
+
+}  // namespace l2hc

@@ -29,6 +29,7 @@ class Api102HookEntry : HookEntry() {
     private var newHookCount = 0
 
     override fun onModuleLoaded(param: ModuleLoadedParam) {
+        super.onModuleLoaded(param)
         log(
             AndroidLog.INFO,
             TAG,
