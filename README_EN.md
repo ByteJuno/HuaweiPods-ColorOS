@@ -25,24 +25,24 @@ HuaweiPods ColorOS brings Huawei earphone battery and controls to ColorOS Quick 
 
 This fork targets ColorOS only and removes the Xiaomi / HyperOS integrations. HyperOS users should use upstream [HuaweiPods](https://github.com/Nshpiter/HuaweiPods).
 
-## Current release: 1.9.4.0
+## Current release: 1.9.4.1
 
-- Adds a compact 5-row native control panel for first-generation FreeClip in My Devices (double-tap, triple-tap, sound preset, adaptive left/right earbuds and drop reminder), sharing a Bluetooth-side coordinator and readback-confirmed snapshot with the module details page.
-- Unifies cross-process battery identity and multi-device `v2` battery snapshots so Bluetooth settings, Device Space and seedling cards match by real MAC address or unambiguous model name without cross-device leakage.
-- Syncs the optional bottom slide-in connection popup from upstream 1.9.4 (disabled by default), hardened with per-connection generation gating, one-time launch tokens and sender UID verification.
-- Fixes a Bluetooth process crash/restart loop on ColorOS 16 caused by synchronous `onServiceDisconnected` re-entry during `BluetoothAdapter.closeProfileProxy` (#9, #14).
-- Fixes the ANC state refresh pipeline for Fluid Cloud cards and the module popup so readback models such as FreeBuds 5 cycle between ANC and Off instead of staying stuck on "Switch to ANC" (#13).
+- Experimentally adds Huawei **L2HC 2.0 high-resolution audio codec** support (adapted from [CodecInjectorL2HC](https://github.com/LostMyMind/CodecInjectorL2HC)): supports ColorOS 17 L2CAP Echo handshake, early `0xFE35` SDP, A2DP codec negotiation, and stereo software encoding; adds L2HC toggle, bitrate presets (Adaptive / 320 / 640 / 960 kbps), and sample rate selection (48 kHz / 96 kHz) in module settings, plus TX-queue/write-failure ABR anti-stutter tuning and proper `L2HC` labels/options in Control Center, Bluetooth details, and ColorOS Developer Options.
+- Adds **in-app updates and changelog history**: the update prompt can now download and launch the APK installer directly inside the app (with trusted release URL/package verification and live progress), and About → Changelog opens an in-app release history page.
+- Completes real-device earphone icon replacement for ColorOS 17 home-screen widgets, Control Center tiles, and seedling cards.
+- Fixes duplicate double popups when opening the case with the optional bottom popup enabled, and adapts to obfuscated ColorOS 17 `BaseViewData` / `DialogActivity.onNewIntent` so native Quick Device Connect popups load real earphone images without premature dismissal.
 
-Tested with first-generation FreeClip on PLK110 / ColorOS 17.0.0.105 and OPD2515 / ColorOS 17.0.0.103 (LSPosed API 102). Other models have not been tested on ColorOS devices. See the [1.9.4.0 release notes](.github/release-notes/1.9.4.0.md) for details and the [release notes directory](.github/release-notes/) for older versions.
+Verified L2HC 2.0 playback on PLK110 / ColorOS 17 (`HUAWEI FreeClip`), and community-verified L2HC streaming on `HUAWEI FreeClip 2` (#16). See the [1.9.4.1 release notes](.github/release-notes/1.9.4.1.md) for details and the [release notes directory](.github/release-notes/) for older versions.
 
 ## Features
 
-- Shows earphone images and battery in ColorOS Quick Device Connect, My Devices and Device Space.
+- Shows earphone images and battery in ColorOS Quick Device Connect, My Devices, Device Space, home-screen widgets, Control Center tiles, and seedling cards.
 - Publishes left / right / case battery to the ColorOS earphone battery channel for the status bar, Bluetooth settings and other system UI.
+- Experimentally injects Huawei **L2HC 2.0** audio codec with bitrate/sample-rate settings, adaptive ABR anti-stutter control, and `L2HC` display in system Bluetooth & Developer Options.
 - Provides quick ANC, low-latency or wear-detection controls in My Devices, the module popup and Fluid Cloud.
 - Offers model-specific ANC, transparency, ANC level, gesture, sound preset and EQ settings.
 - Identifies modern models and colors over Bluetooth and downloads images from Huawei's CDN, falling back to cached or bundled images.
-- Includes low-battery reminders, manual model binding by Bluetooth address, in-app update checks and a scope restart prompt after updates.
+- Includes low-battery reminders, manual model binding by Bluetooth address, in-app APK update installation, release changelog history, and a scope restart prompt.
 
 ## Supported models
 
@@ -75,7 +75,7 @@ One APK supports the 20 models below. The table lists integrated capabilities on
 
 - OPPO / OnePlus / realme device running ColorOS 16 or 17
 - Android 15+
-- LSPosed API 101+; API 102 frameworks also hot-reload updates
+- LSPosed API 101+ (starting with 1.9.4.1, automatic hot-reload is disabled due to the L2HC native hook; restart Bluetooth or reboot after updates or toggling L2HC)
 - A paired model from the table
 
 ## Quick start
@@ -83,11 +83,11 @@ One APK supports the 20 models below. The table lists integrated capabilities on
 1. Install the APK from [GitHub Releases](https://github.com/ByteJuno/HuaweiPods-ColorOS/releases) and follow the first-run guide to check LSPosed and scopes.
 2. Enable the module in LSPosed and select scopes:
    - Required: `com.android.bluetooth`, `com.heytap.mydevices`, `com.heytap.accessory`
-   - Optional: `com.oplus.wirelesssettings` (battery and earphone-settings entry in system Bluetooth settings)
-   - Optional: `com.android.settings` (three-part battery on the device-details page)
+   - Optional: `com.oplus.wirelesssettings` (battery, `L2HC` label, and earphone-settings entry in system Bluetooth settings)
+   - Optional: `com.android.settings` (three-part battery on device details and `L2HC` codec display/selection in Developer Options)
    - Optional: `com.android.systemui` (three-part battery on the Control Center Bluetooth tile and Fluid Cloud capsule)
    - Optional: `com.huawei.smartaudio` (FreeClip 2 spatial-audio and sound-preset sync when Huawei AI Life/Smart Audio is installed)
-3. Restart the scoped apps from HuaweiPods, or reboot the phone.
+3. Restart the scoped apps from HuaweiPods, or restart system Bluetooth / reboot the phone (required after updating or toggling L2HC).
 4. For Fluid Cloud, enable **ColorOS Fluid Cloud** in HuaweiPods settings and **Live alerts** in system notification settings.
 5. Connect your earphones. If a renamed or legacy device is not identified, select its model once in HuaweiPods.
 
@@ -116,6 +116,8 @@ Both builds use the same application ID and cannot be installed side by side.
 ## Credits
 
 - [HuaweiPods](https://github.com/Nshpiter/HuaweiPods) by Nshpiter (direct upstream)
+- [CodecInjectorL2HC](https://github.com/LostMyMind/CodecInjectorL2HC) by LostMyMind (L2HC 2.0 codec injection reference)
+- [CodecInjector](https://github.com/wxxsfxyzm/CodecInjector) by wxxsfxyzm (original codec injection framework)
 - [OppoPods](https://github.com/1812z/OppoPods) by 1812z (base of HuaweiPods)
 - [OppoPods](https://github.com/Leaf-lsgtky/OppoPods) by Leaf-lsgtky (original project)
 - [HyperPods](https://github.com/Art-Chen/HyperPods) by Art_Chen (system earphone integration reference)

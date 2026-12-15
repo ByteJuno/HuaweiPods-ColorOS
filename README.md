@@ -25,24 +25,24 @@ HuaweiPods ColorOS 把华为耳机的电量和控制接入 ColorOS 的快速设�
 
 本分支只适配 ColorOS，已移除小米 / HyperOS 集成。HyperOS 用户请使用上游 [HuaweiPods](https://github.com/Nshpiter/HuaweiPods)。
 
-## 当前版本：1.9.4.0
+## 当前版本：1.9.4.1
 
-- 一代 FreeClip 在“我的设备”原生详情页新增五行控制面板（双击、三击、音效、左右自适应、掉落提醒），与模块详情页共用蓝牙侧协调器与回读确认快照。
-- 统一跨进程电量身份与多设备 `v2` 快照：蓝牙设置、设备空间与种子卡片按真实 MAC 地址或唯一完整型号匹配，避免多设备电量串改。
-- 同步上游 1.9.4 可选底部滑入连接弹窗（默认关闭），补充按连接代次门禁、一次性会话凭据与发送方 UID 校验。
-- 修复 ColorOS 16 系统蓝牙进程在 `closeProfileProxy` 同步回调 `onServiceDisconnected` 时触发 `ConcurrentModificationException` 导致的蓝牙无限开关 / 重启循环（#9、#14）。
-- 修复流体云卡片与模块耳机弹窗的降噪状态刷新链路，解决 FreeBuds 5 等回读机型卡在“切换到降噪”、无法切回关闭的问题（#13）。
+- 实验性接入华为 **L2HC 2.0 高清音频编码**（参考并适配自 [CodecInjectorL2HC](https://github.com/LostMyMind/CodecInjectorL2HC)）：支持 ColorOS 17 L2CAP Echo 握手、早期 `0xFE35` SDP、A2DP 编解码协商与双端立体声软件编码传输；模块设置页支持开关 L2HC、选择码率档位（自适应 / 320 / 640 / 960 kbps）与采样率（48 kHz / 96 kHz），加入基于 TX 队列与写失败的 ABR 自适应防卡顿；修复控制中心、系统蓝牙详情页与 ColorOS 开发者选项中的 `L2HC` 名称与选单显示。
+- 新增**应用内更新与历史更新记录页**：「发现新版本」支持直接应用内下载 APK 并调起系统安装（校验可信域名与包名、显示下载进度），「关于 → 更新日志」升级为应用内「更新记录」页。
+- 补齐 ColorOS 17 桌面小组件、控制中心磁贴与种子卡的实机耳机图标替换链路。
+- 修复开启「开盖底部弹窗」后与 ColorOS 原生快速设备连接弹窗重复弹出双卡片的问题；兼容 ColorOS 17 混淆后的 `BaseViewData` 与 `DialogActivity.onNewIntent`，修复原生弹窗实机图片加载与防误关。
 
-已在 PLK110 / ColorOS 17.0.0.105 与 OPD2515 / ColorOS 17.0.0.103（LSPosed API 102，一代 FreeClip）实测。其他型号尚未在 ColorOS 实机验证。完整变更和验证范围见 [1.9.4.0 发布说明](.github/release-notes/1.9.4.0.md)，历史版本见 [发布说明目录](.github/release-notes/)。
+已在 PLK110 / ColorOS 17（`HUAWEI FreeClip`）完成 L2HC 2.0 实机验证，并由社区用户在 `HUAWEI FreeClip 2` 实测跑通 L2HC（#16）。完整变更和验证范围见 [1.9.4.1 发布说明](.github/release-notes/1.9.4.1.md)，历史版本见 [发布说明目录](.github/release-notes/)。
 
 ## 主要功能
 
-- 在 ColorOS 快速设备连接弹窗、“我的设备”和设备空间中显示耳机图片与电量。
+- 在 ColorOS 快速设备连接弹窗、“我的设备”、设备空间、桌面小组件、控制中心磁贴与种子卡中显示耳机图片与电量。
 - 将左耳 / 右耳 / 耳机盒电量写入 ColorOS 系统耳机电量通道，供状态栏、蓝牙设置等系统界面读取。
+- 实验性注入华为 **L2HC 2.0 高清音频编码**，支持设置码率档位与采样率、ABR 自适应防卡顿，并在系统蓝牙与开发者选项正常显示 `L2HC`。
 - 在“我的设备”、模块弹窗和流体云中快速切换降噪、低时延或佩戴检测。
 - 按机型提供降噪、通透、降噪等级、手势、音效和均衡器设置。
 - 通过蓝牙协议识别现代型号和配色，并从华为官方 CDN 获取图片；失败时回退到缓存或内置图。
-- 支持低电量提醒、按蓝牙地址手动绑定型号、应用内检查更新和更新后重启作用域提示。
+- 支持低电量提醒、按蓝牙地址手动绑定型号、应用内下载安装更新、查看历史更新记录与作用域重启提示。
 
 ## 支持型号
 
@@ -75,7 +75,7 @@ HuaweiPods ColorOS 把华为耳机的电量和控制接入 ColorOS 的快速设�
 
 - OPPO / OnePlus / realme 设备，运行 ColorOS 16 或 17
 - Android 15 及以上
-- LSPosed API 101 及以上；API 102 框架支持覆盖安装后自动热重载
+- LSPosed API 101 及以上（1.9.4.1 起因包含 L2HC Native Hook 已关闭自动热重载，更新或开关 L2HC 后请重启系统蓝牙或重启手机）
 - 已配对表中任一型号
 
 ## 快速开始
@@ -83,11 +83,11 @@ HuaweiPods ColorOS 把华为耳机的电量和控制接入 ColorOS 的快速设�
 1. 从 [GitHub Releases](https://github.com/ByteJuno/HuaweiPods-ColorOS/releases) 下载并安装 APK，按首次引导检查 LSPosed 与作用域。
 2. 在 LSPosed 中启用模块，并勾选作用域：
    - 必选：`com.android.bluetooth`、`com.heytap.mydevices`、`com.heytap.accessory`
-   - 可选：`com.oplus.wirelesssettings`（系统蓝牙设置电量与“耳机设置”入口）
-   - 可选：`com.android.settings`（设备详细信息页三段电量）
+   - 可选：`com.oplus.wirelesssettings`（系统蓝牙设置电量、`L2HC` 编码显示与“耳机设置”入口）
+   - 可选：`com.android.settings`（设备详细信息页三段电量、开发者选项 `L2HC` 编解码器显示与选择）
    - 可选：`com.android.systemui`（控制中心蓝牙磁贴与流体云胶囊三段电量）
    - 可选：`com.huawei.smartaudio`（已安装华为智慧音频时同步 FreeClip 2 空间音频与音效）
-3. 在 HuaweiPods 内重启相关作用域，或重启手机。
+3. 在 HuaweiPods 内重启相关作用域，或重启系统蓝牙 / 重启手机（更新版本或开关 L2HC 后请务必重启系统蓝牙或重启手机以完整生效）。
 4. 使用流体云时，在 HuaweiPods 设置中打开“ColorOS 流体云”，并在系统通知设置中开启“实时提醒”。
 5. 连接耳机。改名设备或旧协议型号无法自动识别时，在 HuaweiPods 中手动选择一次型号。
 
@@ -116,6 +116,8 @@ HuaweiPods ColorOS 把华为耳机的电量和控制接入 ColorOS 的快速设�
 ## 致谢
 
 - [HuaweiPods](https://github.com/Nshpiter/HuaweiPods) by Nshpiter（直接上游）
+- [CodecInjectorL2HC](https://github.com/LostMyMind/CodecInjectorL2HC) by LostMyMind（L2HC 2.0 编解码注入参考）
+- [CodecInjector](https://github.com/wxxsfxyzm/CodecInjector) by wxxsfxyzm（原始编解码注入框架）
 - [OppoPods](https://github.com/1812z/OppoPods) by 1812z（HuaweiPods 直接基于）
 - [OppoPods](https://github.com/Leaf-lsgtky/OppoPods) by Leaf-lsgtky（原始项目）
 - [HyperPods](https://github.com/Art-Chen/HyperPods) by Art_Chen（耳机系统接入参考）
