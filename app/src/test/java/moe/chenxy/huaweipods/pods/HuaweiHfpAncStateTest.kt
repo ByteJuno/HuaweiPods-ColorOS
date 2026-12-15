@@ -13,6 +13,7 @@ class HuaweiHfpAncStateTest {
             HuaweiDeviceRoute.HUAWEI_FREEBUDS6I,
             HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3,
             HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5,
+            HuaweiDeviceRoute.HUAWEI_FREEBUDS7I,
         ).forEach { route ->
             assertEquals(NoiseControlMode.NOISE_CANCELLATION, nextHuaweiAncMode(route, NoiseControlMode.UNKNOWN))
             assertEquals(NoiseControlMode.NOISE_CANCELLATION, nextHuaweiAncMode(route, NoiseControlMode.OFF))
@@ -57,6 +58,23 @@ class HuaweiHfpAncStateTest {
         assertEquals(
             0x01,
             normalizeHuaweiAncSubMode(route, NoiseControlMode.TRANSPARENCY, 0x01, offState),
+        )
+    }
+
+    @Test
+    fun `FreeBuds 7i accepts normal and voice transparency submodes`() {
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS7I
+        assertEquals(
+            0x02,
+            normalizeHuaweiAncSubMode(route, NoiseControlMode.TRANSPARENCY, 0x02, offState),
+        )
+        assertEquals(
+            0x01,
+            normalizeHuaweiAncSubMode(route, NoiseControlMode.TRANSPARENCY, 0x01, offState),
+        )
+        assertEquals(
+            0x03,
+            normalizeHuaweiAncSubMode(route, NoiseControlMode.NOISE_CANCELLATION, 0x03, offState),
         )
     }
 

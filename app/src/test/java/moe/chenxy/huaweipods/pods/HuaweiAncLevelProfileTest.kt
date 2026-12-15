@@ -122,7 +122,8 @@ class HuaweiAncLevelProfileTest {
     }
 
     @Test
-    fun `Pro 3 and 7i use their captured four-level mapping`() {
+    fun `Pro 3 uses its captured four-level mapping`() {
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3
         val expected = listOf(
             HuaweiAncLevelOption(HuaweiAncLevel.ADAPTIVE, protocolValue = 0x01, miuiValue = 0x03),
             HuaweiAncLevelOption(HuaweiAncLevel.LIGHT, protocolValue = 0x00, miuiValue = 0x01),
@@ -130,17 +131,40 @@ class HuaweiAncLevelProfileTest {
             HuaweiAncLevelOption(HuaweiAncLevel.DEEP, protocolValue = 0x03, miuiValue = 0x02),
         )
 
-        listOf(
-            HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3,
-            HuaweiDeviceRoute.HUAWEI_FREEBUDS7I,
-        ).forEach { route ->
-            assertEquals(route.name, expected, route.ancLevelOptions)
-            assertEquals(route.name, 0x01, route.defaultAncSubMode)
-            expected.forEach { option ->
-                assertEquals(option.protocolValue, route.ancSubModeForMiuiLevel(option.miuiValue))
-                assertEquals(option.miuiValue, route.miuiLevelForAncSubMode(option.protocolValue))
-            }
+        assertEquals(expected, route.ancLevelOptions)
+        assertEquals(0x01, route.defaultAncSubMode)
+        expected.forEach { option ->
+            assertEquals(option.protocolValue, route.ancSubModeForMiuiLevel(option.miuiValue))
+            assertEquals(option.miuiValue, route.miuiLevelForAncSubMode(option.protocolValue))
         }
+    }
+
+    @Test
+    fun `FreeBuds 7i uses the 5i and 6i ANC level encoding confirmed on device`() {
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS7I
+        val expected = listOf(
+            HuaweiAncLevelOption(HuaweiAncLevel.ADAPTIVE, protocolValue = 0x03, miuiValue = 0x03),
+            HuaweiAncLevelOption(HuaweiAncLevel.LIGHT, protocolValue = 0x01, miuiValue = 0x01),
+            HuaweiAncLevelOption(HuaweiAncLevel.BALANCED, protocolValue = 0x00, miuiValue = 0x00),
+            HuaweiAncLevelOption(HuaweiAncLevel.DEEP, protocolValue = 0x02, miuiValue = 0x02),
+        )
+
+        assertEquals(expected, route.ancLevelOptions)
+        assertEquals(0x03, route.defaultAncSubMode)
+        expected.forEach { option ->
+            assertEquals(option.protocolValue, route.ancSubModeForMiuiLevel(option.miuiValue))
+            assertEquals(option.miuiValue, route.miuiLevelForAncSubMode(option.protocolValue))
+        }
+    }
+
+    @Test
+    fun `FreeBuds 7i exposes normal and voice transparency submodes`() {
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS7I
+
+        assertEquals(setOf(0x01, 0x02), route.transparencySubModes)
+        assertEquals(0x02, route.defaultTransparencySubMode)
+        assertTrue(0x02 in route.transparencySubModes)
+        assertTrue(0x01 in route.transparencySubModes)
     }
 
     @Test

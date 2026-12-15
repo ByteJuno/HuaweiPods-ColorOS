@@ -219,12 +219,13 @@ class HuaweiAncPacketsTest {
     }
 
     @Test
-    fun `Pro 3 Pro 5 and 6i entering modes from off replay captured FF transition packets`() {
+    fun `Pro 3 Pro 5 6i and 7i entering modes from off replay captured FF transition packets`() {
         val off = HuaweiAncState(NoiseControlMode.OFF)
         listOf(
             HuaweiDeviceRoute.HUAWEI_FREEBUDS6I,
             HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3,
             HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5,
+            HuaweiDeviceRoute.HUAWEI_FREEBUDS7I,
         ).forEach { route ->
             assertArrayEquals(
                 route.name,
@@ -300,24 +301,54 @@ class HuaweiAncPacketsTest {
     }
 
     @Test
-    fun `Pro 3 and 7i retain four verified ANC packets`() {
+    fun `Pro 3 retains its four verified ANC packets`() {
         val expected = mapOf(
             HuaweiAncLevel.ADAPTIVE to "5A0007002B0401020101F13D",
             HuaweiAncLevel.LIGHT to "5A0007002B0401020100E11C",
             HuaweiAncLevel.BALANCED to "5A0007002B0401020102C15E",
             HuaweiAncLevel.DEEP to "5A0007002B0401020103D17F",
         )
-        listOf(
-            HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3,
-            HuaweiDeviceRoute.HUAWEI_FREEBUDS7I,
-        ).forEach { route ->
-            route.ancLevelOptions.forEach { option ->
-                assertArrayEquals(
-                    hex(expected.getValue(option.level)),
-                    HuaweiAncPackets.mode(route, NoiseControlMode.NOISE_CANCELLATION, option.protocolValue),
-                )
-            }
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3
+        route.ancLevelOptions.forEach { option ->
+            assertArrayEquals(
+                hex(expected.getValue(option.level)),
+                HuaweiAncPackets.mode(route, NoiseControlMode.NOISE_CANCELLATION, option.protocolValue),
+            )
         }
+    }
+
+    @Test
+    fun `FreeBuds 7i ANC packets follow the 5i and 6i semantic mapping`() {
+        val expected = mapOf(
+            HuaweiAncLevel.ADAPTIVE to "5A0007002B0401020103D17F",
+            HuaweiAncLevel.LIGHT to "5A0007002B0401020101F13D",
+            HuaweiAncLevel.BALANCED to "5A0007002B0401020100E11C",
+            HuaweiAncLevel.DEEP to "5A0007002B0401020102C15E",
+        )
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS7I
+        route.ancLevelOptions.forEach { option ->
+            assertArrayEquals(
+                hex(expected.getValue(option.level)),
+                HuaweiAncPackets.mode(route, NoiseControlMode.NOISE_CANCELLATION, option.protocolValue),
+            )
+        }
+    }
+
+    @Test
+    fun `FreeBuds 7i exposes both normal and voice transparency packets`() {
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS7I
+        assertArrayEquals(
+            hex("5A0007002B0401020202940D"),
+            HuaweiAncPackets.mode(route, NoiseControlMode.TRANSPARENCY, 0x02),
+        )
+        assertArrayEquals(
+            hex("5A0007002B0401020201A46E"),
+            HuaweiAncPackets.mode(route, NoiseControlMode.TRANSPARENCY, 0x01),
+        )
+        assertArrayEquals(
+            hex("5A0007002B0401020202940D"),
+            HuaweiAncPackets.mode(route, NoiseControlMode.TRANSPARENCY),
+        )
     }
 
     @Test
