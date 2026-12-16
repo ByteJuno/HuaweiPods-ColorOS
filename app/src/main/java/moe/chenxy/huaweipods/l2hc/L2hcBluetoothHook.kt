@@ -46,12 +46,17 @@ object L2hcBluetoothHook : HookContext() {
     private val rateCorrectTries = ConcurrentHashMap<String, Int>()
     private val reconfigObserving = ConcurrentHashMap.newKeySet<String>()
     private val pendingReconnect = ConcurrentHashMap.newKeySet<String>()
+    private val autoSelectPolicy = L2hcAutoSelectPolicy()
+    private val internalSetCodecPreference = ThreadLocal.withInitial { false }
 
     @Volatile
     private var qualityMode = 0
 
     @Volatile
     private var lastAppliedSampleRate96k: Boolean? = null
+
+    @Volatile
+    private var lastAppliedEnabled: Boolean? = null
 
     @Volatile
     private var hostContext: Context? = null
@@ -91,6 +96,7 @@ object L2hcBluetoothHook : HookContext() {
     override fun onClose() {
         acceptingCallbacks.set(false)
         mainHandler.removeCallbacksAndMessages(null)
+        autoSelectPolicy.clearAll()
         hostContext = null
         cachedA2dpService = null
     }
@@ -102,6 +108,12 @@ object L2hcBluetoothHook : HookContext() {
         L2hcNative.setTargetBitrateKbps(cfg.l2hcBitrateKbps)
         val wantHz = if (cfg.l2hcSampleRate96k) L2hcConstants.SAMPLE_RATE_96K else L2hcConstants.SAMPLE_RATE_48K
         L2hcNative.setRateHz(wantHz)
+
+        val prevEnabled = lastAppliedEnabled
+        lastAppliedEnabled = cfg.l2hcEnabled
+        if (triggerRenego && cfg.l2hcEnabled && prevEnabled == false) {
+            autoSelectPolicy.clearAll()
+        }
 
         val prev96k = lastAppliedSampleRate96k
         lastAppliedSampleRate96k = cfg.l2hcSampleRate96k
@@ -212,6 +224,35 @@ object L2hcBluetoothHook : HookContext() {
                 val status = args.getOrNull(1) as? BluetoothCodecStatus ?: return@hookAfter
                 onCodecConfig(device, status)
             }
+            runCatching {
+                val setPrefMethod = serviceClass.getDeclaredMethod(
+                    "setCodecConfigPreference",
+                    BluetoothDevice::class.java,
+                    BluetoothCodecConfig::class.java,
+                ).apply { isAccessible = true }
+                hookBefore(setPrefMethod) {
+                    if (internalSetCodecPreference.get() == true) return@hookBefore
+                    instance?.let { cachedA2dpService = it }
+                    val device = (args.getOrNull(0) as? BluetoothDevice)
+                        ?: runCatching { activeDevice() }.getOrNull()
+                        ?: return@hookBefore
+                    val config = args.getOrNull(1) as? BluetoothCodecConfig ?: return@hookBefore
+                    val isL2hc = L2hcConstants.matches(config)
+                    autoSelectPolicy.onExternalCodecPreference(
+                        address = device.address,
+                        codecType = config.codecType,
+                        hasExtendedCodecType = L2hcConstants.extendedCodecType(config) != null,
+                        isL2hc = isL2hc,
+                    )
+                    Log.i(
+                        TAG,
+                        "external codec preference addr=${device.address} codecType=${config.codecType} " +
+                            "isL2hc=$isL2hc suppressed=${autoSelectPolicy.isSuppressed(device.address)}",
+                    )
+                }
+            }.onFailure {
+                Log.w(TAG, "hook setCodecConfigPreference failed", it)
+            }
         }.onFailure {
             Log.e(TAG, "hook A2dpService failed", it)
         }
@@ -238,6 +279,8 @@ object L2hcBluetoothHook : HookContext() {
                         pendingReconnect.remove(addr)
                     }
                 }, 800L)
+            } else {
+                autoSelectPolicy.onDisconnected(addr)
             }
             return
         }
@@ -361,6 +404,7 @@ object L2hcBluetoothHook : HookContext() {
 
     private fun trySelectL2hc(device: BluetoothDevice, reason: String) {
         if (!ConfigManager.l2hcEnabled()) return
+        if (autoSelectPolicy.isSuppressed(device.address)) return
         runCatching {
             val status = codecStatus(device) ?: return
             val selectable = status.codecsSelectableCapabilities
@@ -379,7 +423,10 @@ object L2hcBluetoothHook : HookContext() {
             val selectedBit = sampleRateBit(configuredRateHz())
             mainHandler.post {
                 runCatching {
-                    setCodecConfigPreference(device, buildCodecConfig(l2hcCandidate, selectedBit))
+                    setCodecConfigPreference(
+                        device,
+                        buildCodecConfig(l2hcCandidate, selectedBit, forAutoSelect = true),
+                    )
                     Log.i(TAG, "auto-selected L2HC for $addr reason=$reason rateBit=$selectedBit")
                 }.onFailure {
                     Log.w(TAG, "auto-select L2HC failed reason=$reason", it)
@@ -447,7 +494,12 @@ object L2hcBluetoothHook : HookContext() {
             BluetoothDevice::class.java,
             BluetoothCodecConfig::class.java,
         ).apply { isAccessible = true }
-        method.invoke(service, device, config)
+        internalSetCodecPreference.set(true)
+        try {
+            method.invoke(service, device, config)
+        } finally {
+            internalSetCodecPreference.set(false)
+        }
     }
 
     private fun disconnectA2dp(device: BluetoothDevice) {
@@ -486,16 +538,20 @@ object L2hcBluetoothHook : HookContext() {
         return runCatching {
             val candidate = status.codecsSelectableCapabilities.firstOrNull { L2hcConstants.matches(it) }
                 ?: return false
-            setCodecConfigPreference(device, buildCodecConfig(candidate, sampleRateBit(hz)))
+            setCodecConfigPreference(
+                device,
+                buildCodecConfig(candidate, sampleRateBit(hz), forAutoSelect = false),
+            )
             true
         }.getOrDefault(false)
     }
 
-    private fun buildCodecConfig(source: BluetoothCodecConfig, sampleRateBit: Int): BluetoothCodecConfig {
-        val priority = maxOf(
-            BluetoothCodecConfig.CODEC_PRIORITY_HIGHEST,
-            source.codecPriority.coerceAtMost(Int.MAX_VALUE - 1) + 1,
-        )
+    private fun buildCodecConfig(
+        source: BluetoothCodecConfig,
+        sampleRateBit: Int,
+        forAutoSelect: Boolean = true,
+    ): BluetoothCodecConfig {
+        val priority = l2hcTargetCodecPriority(forAutoSelect)
         val builder = BluetoothCodecConfig.Builder()
             .setExtendedCodecType(source.extendedCodecType)
             .setCodecPriority(priority)
