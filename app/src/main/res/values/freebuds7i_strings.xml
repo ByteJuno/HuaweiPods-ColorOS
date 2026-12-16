@@ -3,6 +3,9 @@
     <string name="freebuds7i_smart_features">Smart features</string>
     <string name="freebuds7i_wear_detection">Wear detection</string>
     <string name="freebuds7i_head_motion">Head-motion control</string>
+    <string name="freebuds7i_smart_audio_background">Smart Audio background settings</string>
+    <string name="freebuds7i_smart_audio_background_summary">Optional: allow background activity under Battery usage to keep Smart Audio in sync. This may use more power.</string>
+    <string name="freebuds7i_settings_unavailable">Unable to open app settings</string>
     <string name="freebuds7i_spatial_audio">Spatial audio</string>
     <string name="freebuds7i_spatial_off">Off</string>
     <string name="freebuds7i_spatial_fixed">Fixed</string>

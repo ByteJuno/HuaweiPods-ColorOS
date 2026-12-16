@@ -43,18 +43,69 @@ object HuaweiFreeBuds7iController {
         onComplete = onComplete,
     )
 
+    /** The detail page and SystemUI must not open competing sockets for the same write. */
     fun setSpatialAudioMode(
         context: Context,
         device: BluetoothDevice,
         mode: FreeClip2SpatialAudioMode,
         onComplete: ((Boolean) -> Unit)? = null,
-    ) = send(
-        context,
-        device,
-        spatialAudioModePacket(mode),
-        "freebuds7i spatial-mode=${mode.extraValue}",
-        onComplete,
-    )
+    ) {
+        if (!isFreeBuds7iTarget(context, device)) {
+            onComplete?.invoke(false)
+            return
+        }
+        HuaweiSharedControlClient.request(
+            context, device, HuaweiDeviceRoute.HUAWEI_FREEBUDS7I,
+            HuaweiSharedControlPolicy.FREEBUDS7I_SPATIAL_SET, spatialMode = mode,
+        ) { response ->
+            onComplete?.invoke(response?.singleOrNull()?.toInt() == mode.protocolValue)
+        }
+    }
+
+    internal fun writeSpatialInHost(
+        context: Context,
+        device: BluetoothDevice,
+        mode: FreeClip2SpatialAudioMode,
+        stillCurrent: () -> Boolean,
+        onResult: (FreeClip2SpatialAudioMode?) -> Unit,
+    ) {
+        writeSpatialVerified(mode, stillCurrent, onResult) { write, complete ->
+            // requestRawPacketOnce posts the response before the transport completion on main.
+            var readback: ByteArray? = null
+            HuaweiL2capAncController.requestRawPacketOnce(
+                context, device, HuaweiDeviceRoute.HUAWEI_FREEBUDS7I, spatialAudioQueryPacket(),
+                description = "freebuds7i spatial-mode=${mode.extraValue} verify",
+                shouldWrite = stillCurrent,
+                writeBeforeQuery = write,
+                discardBufferedInput = true,
+                responseWindowMs = 1_200L,
+                responseComplete = { parseSpatialAudioState(it)?.mode == mode },
+                onResponse = { readback = it },
+                onComplete = { sent -> complete(if (sent) readback else null) },
+            )
+        }
+    }
+
+    internal fun writeSpatialVerified(
+        mode: FreeClip2SpatialAudioMode,
+        stillCurrent: () -> Boolean,
+        onResult: (FreeClip2SpatialAudioMode?) -> Unit,
+        transact: (ByteArray?, (ByteArray?) -> Unit) -> Unit,
+    ) {
+        if (!stillCurrent()) return onResult(null)
+        transact(spatialAudioModePacket(mode)) { response ->
+            if (!stillCurrent()) return@transact onResult(null)
+            val actual = response?.let { parseSpatialAudioState(it)?.mode }
+            if (actual == mode) return@transact onResult(actual)
+            // Retry an absolute setting once only on an explicit mismatch. If no report
+            // arrived, the write may already have taken effect: retry just the query.
+            val retry = if (actual != null) spatialAudioModePacket(mode) else null
+            transact(retry) { second ->
+                val latest = second?.let { parseSpatialAudioState(it)?.mode }
+                onResult(if (stillCurrent()) latest ?: actual else null)
+            }
+        }
+    }
 
     fun setSoundEffect(
         context: Context,
@@ -106,11 +157,7 @@ object HuaweiFreeBuds7iController {
                 onState(FreeBuds7iSettingsState(headMotionControl = it))
             }
         }
-        request(context, device, SPATIAL_AUDIO_QUERY, "spatial-audio-state") { response ->
-            parseSpatialAudioState(response)?.mode?.let {
-                onState(FreeBuds7iSettingsState(spatialAudioMode = it))
-            }
-        }
+        // Spatial state is supplied by the Bluetooth host, including changes made in SystemUI.
         request(context, device, SOUND_EFFECT_QUERY, "sound-effect-state") { response ->
             HuaweiEqualizerCodec.parseState(response)?.let { equalizer ->
                 onState(

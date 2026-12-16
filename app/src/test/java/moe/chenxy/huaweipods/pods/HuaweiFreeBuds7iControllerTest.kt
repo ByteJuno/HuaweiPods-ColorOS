@@ -9,6 +9,52 @@ import org.junit.Test
 
 class HuaweiFreeBuds7iControllerTest {
     @Test
+    fun `7i write waits for matching report and retries only a confirmed mismatch`() {
+        val mode = FreeClip2SpatialAudioMode.FIXED
+        val fixed = hex("5A000C002BB40101180201020301030A21")
+        val tracking = hex("5A000C002BB401011802010103010281DC")
+        val writes = mutableListOf<ByteArray?>()
+        val results = mutableListOf<FreeClip2SpatialAudioMode?>()
+        HuaweiFreeBuds7iController.writeSpatialVerified(mode, { true }, { results += it }) { write, reply ->
+            writes += write
+            reply(if (writes.size == 1) tracking else fixed)
+        }
+        assertEquals(2, writes.size)
+        writes.forEach { assertArrayEquals(HuaweiFreeBuds7iController.spatialAudioModePacket(mode), it) }
+        assertEquals(listOf(mode), results)
+    }
+
+    @Test
+    fun `echo or missing report is not confirmation and triggers at most one read only retry`() {
+        val mode = FreeClip2SpatialAudioMode.HEAD_TRACKING
+        var attempts = 0
+        val results = mutableListOf<FreeClip2SpatialAudioMode?>()
+        HuaweiFreeBuds7iController.writeSpatialVerified(mode, { true }, { results += it }) { write, reply ->
+            attempts++
+            if (attempts == 2) assertNull(write)
+            reply(write)
+        }
+        assertEquals(2, attempts)
+        assertEquals(listOf(null), results)
+    }
+
+    @Test
+    fun `expired session cannot confirm a 7i write or start a retry`() {
+        var current = true
+        var attempts = 0
+        val results = mutableListOf<FreeClip2SpatialAudioMode?>()
+        HuaweiFreeBuds7iController.writeSpatialVerified(
+            FreeClip2SpatialAudioMode.FIXED, { current }, { results += it },
+        ) { _, reply ->
+            attempts++
+            current = false
+            reply(hex("5A000C002BB40101180201020301030A21"))
+        }
+        assertEquals(1, attempts)
+        assertEquals(listOf(null), results)
+    }
+
+    @Test
     fun `verified feature packets match the 7i capture`() {
         assertArrayEquals(
             hex("5A0006002B10010100B977"),
