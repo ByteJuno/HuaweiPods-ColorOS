@@ -73,6 +73,23 @@ class OfficialSmartAudioArchiveTest {
         assertTrue(pair.right?.isFile == true)
     }
 
+    @Test
+    fun `extracts official connected ear images for all original Pro colors`() {
+        listOf("00", "01", "02", "0F").forEach { subModelId ->
+            val extracted = OfficialSmartAudioArchive.extract(
+                zipOf(
+                    "00003C_$subModelId/iv_device_logo.png" to validPng,
+                    "00003C_$subModelId/ear_connected_left_ear.png" to validPng,
+                    "00003C_$subModelId/ear_connected_right_ear.png" to validPng,
+                ),
+                temporaryFolder.newFolder("original-pro-$subModelId"),
+            )
+            assertTrue(extracted.box.isFile)
+            assertTrue(extracted.left?.isFile == true)
+            assertTrue(extracted.right?.isFile == true)
+        }
+    }
+
     private fun zipOf(vararg entries: Pair<String, ByteArray>): File {
         val file = temporaryFolder.newFile("archive-${System.nanoTime()}.zip")
         ZipOutputStream(file.outputStream()).use { output ->
