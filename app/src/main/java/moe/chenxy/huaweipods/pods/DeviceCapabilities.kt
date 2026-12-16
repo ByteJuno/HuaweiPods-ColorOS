@@ -35,6 +35,7 @@ data class HuaweiDeviceCapabilities(
     val supportsGestureConfiguration: Boolean = false,
     val supportsLowLatencyControl: Boolean = false,
     val supportsWindNoiseReduction: Boolean = false,
+    val supportsSpatialAudio: Boolean = false,
     val hasChargingCase: Boolean = false,
     val usesReportedEarbudAvailability: Boolean = false,
 )
@@ -154,6 +155,7 @@ private val routeCapabilities = linkedMapOf(
         supportsRfcommBattery = true,
         supportsGestureConfiguration = true,
         supportsLowLatencyControl = true,
+        supportsSpatialAudio = true,
         hasChargingCase = true,
         usesReportedEarbudAvailability = true,
     ),
@@ -167,6 +169,7 @@ private val routeCapabilities = linkedMapOf(
         supportsRfcommBattery = true,
         supportsGestureConfiguration = true,
         supportsLowLatencyControl = true,
+        supportsSpatialAudio = true,
         hasChargingCase = true,
     ),
     HuaweiDeviceRoute.HUAWEI_FREEBUDS7 to HuaweiDeviceCapabilities(
@@ -179,6 +182,7 @@ private val routeCapabilities = linkedMapOf(
         supportsRfcommBattery = true,
         supportsGestureConfiguration = true,
         supportsLowLatencyControl = true,
+        supportsSpatialAudio = true,
         hasChargingCase = true,
     ),
     HuaweiDeviceRoute.HUAWEI_FREECLIP to HuaweiDeviceCapabilities(
@@ -197,6 +201,7 @@ private val routeCapabilities = linkedMapOf(
         supportsBackgroundBatteryRefresh = true,
         supportsGestureConfiguration = true,
         supportsLowLatencyControl = true,
+        supportsSpatialAudio = true,
         hasChargingCase = true,
     ),
     HuaweiDeviceRoute.HUAWEI_FREEARC to HuaweiDeviceCapabilities(
@@ -292,6 +297,9 @@ val HuaweiDeviceRoute.supportsLowLatencyControl: Boolean
 
 val HuaweiDeviceRoute.supportsWindNoiseReduction: Boolean
     get() = capabilities?.supportsWindNoiseReduction == true
+
+val HuaweiDeviceRoute.supportsSpatialAudio: Boolean
+    get() = capabilities?.supportsSpatialAudio == true
 
 val HuaweiDeviceRoute.hasChargingCase: Boolean
     get() = capabilities?.hasChargingCase == true

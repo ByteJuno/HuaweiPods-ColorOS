@@ -1,0 +1,903 @@
+package moe.chenxy.huaweipods.hook
+
+import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
+import android.media.AudioDeviceInfo
+import android.media.AudioManager
+import android.os.Handler
+import android.os.Looper
+import android.os.SystemClock
+import java.lang.ref.WeakReference
+import java.lang.reflect.Field
+import java.lang.reflect.Method
+import java.util.WeakHashMap
+import java.util.concurrent.ConcurrentHashMap
+import moe.chenxy.huaweipods.BuildConfig
+import moe.chenxy.huaweipods.MainActivity
+import moe.chenxy.huaweipods.broadcast.HuaweiPodsBroadcastTrustPolicy
+import moe.chenxy.huaweipods.pods.FreeClip2SpatialAudioMode
+import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
+import moe.chenxy.huaweipods.pods.NoiseControlMode
+import moe.chenxy.huaweipods.pods.decodeHuaweiDeviceRouteFromBroadcast
+import moe.chenxy.huaweipods.pods.displayName
+import moe.chenxy.huaweipods.pods.encodeHuaweiDeviceRouteForBroadcast
+import moe.chenxy.huaweipods.pods.isSupported
+import moe.chenxy.huaweipods.pods.resolveHuaweiDeviceRoute
+import moe.chenxy.huaweipods.pods.supportsAnc
+import moe.chenxy.huaweipods.pods.supportsSpatialAudio
+import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
+import moe.chenxy.huaweipods.utils.miuiStrongToast.data.addHuaweiPodsAction
+import moe.chenxy.huaweipods.utils.miuiStrongToast.data.sendIdentitySharingBroadcast
+
+/**
+ * Integrates supported Huawei headsets into ColorOS 17 Control Center's expanded volume slider page
+ * (`com.oplus.systemui.qs.slider.detail.*`), replacing Melody ContentProvider lookups/writes ONLY
+ * when the active media device resolves to a supported Huawei headset route.
+ */
+internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
+    private const val TAG = "HuaweiPods-SysUiVol"
+    private const val BLUETOOTH_PACKAGE = "com.android.bluetooth"
+    private const val EARPHONE_CONTROLLER_CLASS =
+        "com.oplus.systemui.qs.slider.detail.data.EarphoneController"
+    private const val ACTIVE_DEVICE_CLASS =
+        "com.oplus.systemui.qs.slider.detail.data.EarphoneController\$ActiveDevice"
+    private const val LOCAL_MEDIA_REPO_CLASS =
+        "com.oplus.systemui.qs.slider.detail.data.OplusQsLocalMediaDeviceRepository"
+    private const val VOLUME_TILE_CONTROLLER_CLASS =
+        "com.oplus.systemui.qs.slider.detail.data.OplusQsVolumeDetailTileController"
+    private const val NOISE_TILE_CLASS =
+        "com.oplus.systemui.qs.slider.detail.tile.volume.NoiseReductionDetailTile"
+    private const val SPATIAL_TILE_CLASS =
+        "com.oplus.systemui.qs.slider.detail.tile.volume.SpatialAudioDetailTile"
+    private const val BLUETOOTH_MEDIA_DEVICE_CLASS =
+        "com.android.settingslib.media.BluetoothMediaDevice"
+    private const val EXTRA_STATE_CACHED = "state_cached"
+    private const val REFRESH_MIN_INTERVAL_MS = 3_000L
+
+    private val lifecycleLock = Any()
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private val store = ColorOsVolumeDetailStateStore()
+    private val controllers = WeakHashMap<Any, Unit>()
+    private val mediaRepositories = WeakHashMap<Any, Unit>()
+    private val lastRefreshRequestMs = ConcurrentHashMap<String, Long>()
+    private val loggedOnce = ConcurrentHashMap.newKeySet<String>()
+
+    @Volatile
+    private var appContext: Context? = null
+    @Volatile
+    private var receiver: BroadcastReceiver? = null
+    @Volatile
+    private var snapshotSeeded = false
+    @Volatile
+    private var stopped = false
+
+    override fun onHook() {
+        stopped = false
+        val controllerClass = runCatching {
+            findClass(EARPHONE_CONTROLLER_CLASS)
+        }.onFailure { error ->
+            if (error is ClassNotFoundException || error is LinkageError) {
+                Log.i(TAG, "ColorOS 17 volume detail classes unavailable; skipping hook")
+            } else {
+                Log.w(TAG, "Volume detail class probe failed", error)
+            }
+        }.getOrNull() ?: return
+
+        runCatching { hookApplicationAttach() }
+            .onFailure { Log.w(TAG, "Volume detail application attach hook failed", it) }
+        currentApplicationOrNull()?.let(::ensureAttached)
+
+        runCatching { hookMediaRepositories() }
+            .onFailure { Log.w(TAG, "LocalMediaDeviceRepository hook unavailable", it) }
+        runCatching { hookEarphoneController(controllerClass) }
+            .onFailure { Log.w(TAG, "EarphoneController hook failed", it) }
+        runCatching { hookLongClickTiles() }
+            .onFailure { Log.w(TAG, "Volume detail tile long-click hook failed", it) }
+
+        Log.i(TAG, "ColorOS 17 volume detail hooks installed")
+    }
+
+    override fun onClose() {
+        stopped = true
+        mainHandler.removeCallbacksAndMessages(null)
+        val registeredContext: Context?
+        val registeredReceiver: BroadcastReceiver?
+        synchronized(lifecycleLock) {
+            registeredContext = appContext
+            registeredReceiver = receiver
+            receiver = null
+            appContext = null
+            snapshotSeeded = false
+        }
+        if (registeredContext != null && registeredReceiver != null) {
+            runCatching { registeredContext.unregisterReceiver(registeredReceiver) }
+                .onFailure { error ->
+                    if (error !is IllegalArgumentException) {
+                        Log.w(TAG, "Failed to unregister volume detail receiver", error)
+                    }
+                }
+        }
+        val controllerSnapshot = synchronized(controllers) { controllers.keys.toList() }
+        controllerSnapshot.forEach { controller ->
+            postOnControllerHandler(controller) {
+                runCatching {
+                    val active = getActiveDevice(controller)
+                    if (isManagedHuaweiActiveDevice(active)) {
+                        setActiveDevice(controller, null)
+                        setEarStateMask(controller, 0)
+                    }
+                }
+            }
+        }
+        synchronized(controllers) { controllers.clear() }
+        synchronized(mediaRepositories) { mediaRepositories.clear() }
+        lastRefreshRequestMs.clear()
+        store.clear()
+    }
+
+    private fun hookApplicationAttach() {
+        val attachMethod = Application::class.java.getDeclaredMethod("attach", Context::class.java)
+            .apply { isAccessible = true }
+        hookAfter(attachMethod) {
+            if (stopped) return@hookAfter
+            (instance as? Application)?.let(::ensureAttached)
+        }
+    }
+
+    private fun ensureAttached(context: Context) {
+        if (stopped) return
+        val hostContext = context.applicationContext ?: context
+        synchronized(lifecycleLock) {
+            if (stopped) return
+            if (appContext == null) appContext = hostContext
+            if (receiver != null) return
+            val broadcastReceiver = object : BroadcastReceiver() {
+                override fun onReceive(recvContext: Context, intent: Intent) {
+                    if (stopped) return
+                    val trusted = runCatching {
+                        recvContext.packageManager.getPackagesForUid(sentFromUid)?.any { sender ->
+                            HuaweiPodsBroadcastTrustPolicy.shouldAcceptSystemUiStateBroadcast(
+                                intent.action,
+                                sender,
+                            )
+                        } == true
+                    }.getOrDefault(false)
+                    if (!trusted) return
+                    handleStateBroadcast(intent)
+                }
+            }
+            val filter = IntentFilter().apply {
+                addHuaweiPodsAction(HuaweiPodsAction.ACTION_PODS_CONNECTED)
+                addHuaweiPodsAction(HuaweiPodsAction.ACTION_PODS_DISCONNECTED)
+                addHuaweiPodsAction(HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED)
+                addHuaweiPodsAction(HuaweiPodsAction.ACTION_PODS_ANC_CHANGED)
+                addHuaweiPodsAction(HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED)
+            }
+            runCatching {
+                hostContext.registerReceiver(broadcastReceiver, filter, Context.RECEIVER_EXPORTED)
+                receiver = broadcastReceiver
+            }.onFailure {
+                Log.w(TAG, "Failed to register volume detail state receiver", it)
+            }
+        }
+        seedSnapshotOnce(hostContext)
+    }
+
+    private fun seedSnapshotOnce(context: Context) {
+        synchronized(lifecycleLock) {
+            if (stopped || snapshotSeeded) return
+            snapshotSeeded = true
+        }
+        runCatching {
+            val pods = ColorOsBatterySnapshot.loadAll(context)
+            store.seedSnapshot(pods) { address, name -> resolveHuaweiDeviceRoute(address, name) }
+        }.onFailure {
+            Log.w(TAG, "Snapshot seed failed", it)
+        }
+    }
+
+    private fun hookMediaRepositories() {
+        val repoClass = findClass(LOCAL_MEDIA_REPO_CLASS)
+        repoClass.declaredConstructors.forEach { ctor ->
+            ctor.isAccessible = true
+            hookConstructorAfter(ctor) {
+                if (stopped) return@hookConstructorAfter
+                instance?.let { repo -> synchronized(mediaRepositories) { mediaRepositories[repo] = Unit } }
+            }
+        }
+        runCatching {
+            val startMethod = repoClass.getDeclaredMethod("startCollectMediaDevice")
+                .apply { isAccessible = true }
+            hookAfter(startMethod) {
+                if (stopped) return@hookAfter
+                instance?.let { repo -> synchronized(mediaRepositories) { mediaRepositories[repo] = Unit } }
+            }
+        }
+        runCatching {
+            val updateMethod = repoClass.getDeclaredMethod("updateMediaDevice")
+                .apply { isAccessible = true }
+            hookAfter(updateMethod) {
+                if (stopped) return@hookAfter
+                instance?.let { repo -> synchronized(mediaRepositories) { mediaRepositories[repo] = Unit } }
+            }
+        }
+        runCatching {
+            val tileCtrlClass = findClass(VOLUME_TILE_CONTROLLER_CLASS)
+            tileCtrlClass.declaredConstructors.forEach { ctor ->
+                ctor.isAccessible = true
+                hookConstructorAfter(ctor) {
+                    if (stopped) return@hookConstructorAfter
+                    val ctrl = instance ?: return@hookConstructorAfter
+                    runCatching {
+                        ctrl.field("earphoneController").get(ctrl)?.let(::trackController)
+                        ctrl.field("localMediaDeviceRepository").get(ctrl)?.let { repo ->
+                            synchronized(mediaRepositories) { mediaRepositories[repo] = Unit }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun hookEarphoneController(controllerClass: Class<*>) {
+        controllerClass.declaredConstructors.forEach { ctor ->
+            ctor.isAccessible = true
+            hookConstructorAfter(ctor) {
+                if (stopped) return@hookConstructorAfter
+                val controller = instance ?: return@hookConstructorAfter
+                trackController(controller)
+                (args.firstOrNull() as? Context ?: controllerContext(controller))?.let(::ensureAttached)
+            }
+        }
+
+        val refreshActive = controllerClass.getDeclaredMethod("refreshActiveDevice")
+            .apply { isAccessible = true }
+        hookBefore(refreshActive) {
+            if (stopped) return@hookBefore
+            val controller = instance ?: return@hookBefore
+            trackController(controller)
+            val ctx = controllerContext(controller) ?: appContext
+            if (ctx != null) ensureAttached(ctx)
+            val resolved = resolveActiveMediaHuaweiDevice(ctx) ?: return@hookBefore
+            syncHuaweiControllerState(
+                controller = controller,
+                resolved = resolved,
+                delta = ColorOsVolumeDetailDelta(deviceChanged = true, wearChanged = true),
+            )
+            requestMissingModesIfNeeded(ctx, resolved)
+            result = null
+        }
+
+        val refreshWear = controllerClass.getDeclaredMethod("refreshWearState")
+            .apply { isAccessible = true }
+        hookBefore(refreshWear) {
+            if (stopped) return@hookBefore
+            val controller = instance ?: return@hookBefore
+            trackController(controller)
+            val active = getActiveDevice(controller)
+            if (!isManagedHuaweiActiveDevice(active)) return@hookBefore
+            val address = activeAddress(active) ?: return@hookBefore
+            setEarStateMask(controller, store.get(address)?.earStateMask() ?: 3)
+            result = null
+        }
+
+        val activeDeviceClass = findClass(ACTIVE_DEVICE_CLASS)
+        val observeWear = controllerClass.getDeclaredMethod(
+            "observeWearState",
+            activeDeviceClass,
+            Int::class.javaPrimitiveType!!,
+        ).apply { isAccessible = true }
+        hookBefore(observeWear) {
+            if (stopped) return@hookBefore
+            if (isManagedHuaweiActiveDevice(args.getOrNull(0))) {
+                result = null
+            }
+        }
+
+        val getNoise = controllerClass.getDeclaredMethod(
+            "getNoiseReductionMode",
+            String::class.java,
+        ).apply { isAccessible = true }
+        hookBefore(getNoise) {
+            if (stopped) return@hookBefore
+            val controller = instance ?: return@hookBefore
+            trackController(controller)
+            val address = args.getOrNull(0) as? String ?: return@hookBefore
+            val target = resolveManagedHuaweiByAddress(address, controller) ?: return@hookBefore
+            syncActiveDeviceSupportKey(
+                controller = controller,
+                address = target.address,
+                key = COLOR_OS_SUPPORT_KEY_NOISE,
+                codes = colorOsVolumeNoiseSupportCodes(target.route),
+            )
+            result = noiseModeToColorOsCode(store.get(target.address)?.ancMode)
+        }
+
+        val getSpatial = controllerClass.getDeclaredMethod(
+            "getSpatialAudioType",
+            String::class.java,
+        ).apply { isAccessible = true }
+        hookBefore(getSpatial) {
+            if (stopped) return@hookBefore
+            val controller = instance ?: return@hookBefore
+            trackController(controller)
+            val address = args.getOrNull(0) as? String ?: return@hookBefore
+            val target = resolveManagedHuaweiByAddress(address, controller) ?: return@hookBefore
+            syncActiveDeviceSupportKey(
+                controller = controller,
+                address = target.address,
+                key = COLOR_OS_SUPPORT_KEY_SPATIAL,
+                codes = colorOsVolumeSpatialSupportCodes(target.route),
+            )
+            result = spatialModeToColorOsCode(store.get(target.address)?.spatialMode)
+        }
+
+        val setNoise = controllerClass.getDeclaredMethod(
+            "setNoiseReductionMode",
+            activeDeviceClass,
+            Int::class.javaPrimitiveType!!,
+        ).apply { isAccessible = true }
+        hookBefore(setNoise) {
+            if (stopped) return@hookBefore
+            val controller = instance ?: return@hookBefore
+            trackController(controller)
+            val active = args.getOrNull(0) ?: return@hookBefore
+            val target = resolveManagedHuaweiFromActiveDevice(active) ?: return@hookBefore
+            val code = args.getOrNull(1) as? Int ?: return@hookBefore
+            val mode = colorOsCodeToNoiseMode(code) ?: run {
+                result = null
+                return@hookBefore
+            }
+            val nowMs = SystemClock.elapsedRealtime()
+            store.recordOptimisticAncWrite(
+                address = target.address,
+                displayName = target.displayName,
+                route = target.route,
+                mode = mode,
+                nowMs = nowMs,
+            )
+            postOnControllerHandler(controller) {
+                notifyCallbacks(controller, noiseChanged = true)
+            }
+            val ctx = controllerContext(controller) ?: appContext
+            if (ctx != null) {
+                dispatchControlBroadcast(
+                    context = ctx,
+                    action = HuaweiPodsAction.ACTION_ANC_SELECT,
+                    address = target.address,
+                    route = target.route,
+                ) {
+                    putExtra("status", mode.broadcastStatus)
+                }
+            }
+            result = null
+        }
+
+        val setSpatial = controllerClass.getDeclaredMethod(
+            "setSpatialAudioType",
+            activeDeviceClass,
+            Int::class.javaPrimitiveType!!,
+        ).apply { isAccessible = true }
+        hookBefore(setSpatial) {
+            if (stopped) return@hookBefore
+            val controller = instance ?: return@hookBefore
+            trackController(controller)
+            val active = args.getOrNull(0) ?: return@hookBefore
+            val target = resolveManagedHuaweiFromActiveDevice(active) ?: return@hookBefore
+            val code = args.getOrNull(1) as? Int ?: return@hookBefore
+            val mode = colorOsCodeToSpatialMode(code) ?: run {
+                result = null
+                return@hookBefore
+            }
+            val nowMs = SystemClock.elapsedRealtime()
+            store.recordOptimisticSpatialWrite(
+                address = target.address,
+                displayName = target.displayName,
+                route = target.route,
+                mode = mode,
+                nowMs = nowMs,
+            )
+            postOnControllerHandler(controller) {
+                notifyCallbacks(controller, spatialChanged = true)
+            }
+            val ctx = controllerContext(controller) ?: appContext
+            if (ctx != null) {
+                dispatchControlBroadcast(
+                    context = ctx,
+                    action = HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_SET,
+                    address = target.address,
+                    route = target.route,
+                ) {
+                    putExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE, mode.extraValue)
+                }
+            }
+            result = null
+        }
+    }
+
+    private fun hookLongClickTiles() {
+        for (className in listOf(NOISE_TILE_CLASS, SPATIAL_TILE_CLASS)) {
+            val tileClass = runCatching { findClass(className) }.getOrNull() ?: continue
+            val method = runCatching {
+                tileClass.getDeclaredMethod("getLongClickIntent").apply { isAccessible = true }
+            }.getOrNull() ?: continue
+            hookBefore(method) {
+                if (stopped) return@hookBefore
+                val tile = instance ?: return@hookBefore
+                val controller = runCatching { tile.field("earphoneController").get(tile) }.getOrNull()
+                    ?: return@hookBefore
+                trackController(controller)
+                val active = getActiveDevice(controller) ?: return@hookBefore
+                val target = resolveManagedHuaweiFromActiveDevice(active) ?: return@hookBefore
+                result = Intent().apply {
+                    setClassName(BuildConfig.APPLICATION_ID, "moe.chenxy.huaweipods.MainActivity")
+                    putExtra(MainActivity.EXTRA_NAVIGATE_PAGE, MainActivity.PAGE_EARPHONE_DETAIL)
+                    putExtra(MainActivity.EXTRA_DEVICE_ADDRESS, target.address)
+                    putExtra(MainActivity.EXTRA_DEVICE_NAME, target.displayName)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                }
+            }
+        }
+    }
+
+    private fun handleStateBroadcast(intent: Intent) {
+        runCatching {
+            intent.setExtrasClassLoader(ColorOsSystemUiVolumeDetailHook::class.java.classLoader)
+            val address = intent.getStringExtra("address")?.trim()?.takeIf(String::isNotBlank)
+                ?: return@runCatching
+            val normalizedAddress = address.uppercase()
+            val name = intent.getStringExtra(HuaweiPodsAction.EXTRA_DEVICE_DISPLAY_NAME)
+                ?.takeIf(String::isNotBlank)
+                ?: intent.getStringExtra("device_name")?.takeIf(String::isNotBlank)
+            val route = decodeHuaweiDeviceRouteFromBroadcast(
+                intent.getStringExtra(HuaweiPodsAction.EXTRA_DEVICE_ROUTE),
+            )?.takeIf { it.isSupported }
+                ?: resolveHuaweiDeviceRoute(normalizedAddress, name).takeIf { it.isSupported }
+
+            when (HuaweiPodsAction.canonical(intent.action)) {
+                HuaweiPodsAction.ACTION_PODS_DISCONNECTED -> {
+                    store.onDisconnected(normalizedAddress)
+                    lastRefreshRequestMs.remove("anc:$normalizedAddress")
+                    lastRefreshRequestMs.remove("spatial:$normalizedAddress")
+                    syncDisconnectedToControllers(normalizedAddress)
+                }
+                HuaweiPodsAction.ACTION_PODS_CONNECTED -> {
+                    val resolvedRoute = route ?: return@runCatching
+                    val delta = store.onConnected(normalizedAddress, name, resolvedRoute)
+                    syncStoreUpdateToControllers(normalizedAddress, delta)
+                }
+                HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED -> {
+                    val inEar = if (intent.hasExtra("in_ear")) {
+                        intent.getBooleanExtra("in_ear", false)
+                    } else {
+                        null
+                    }
+                    val delta = store.onBattery(
+                        address = normalizedAddress,
+                        displayName = name,
+                        route = route,
+                        leftConnected = intent.getBooleanExtra("left_connected", false),
+                        leftCharging = intent.getBooleanExtra("left_charging", false),
+                        rightConnected = intent.getBooleanExtra("right_connected", false),
+                        rightCharging = intent.getBooleanExtra("right_charging", false),
+                        inEar = inEar,
+                    )
+                    syncStoreUpdateToControllers(normalizedAddress, delta)
+                }
+                HuaweiPodsAction.ACTION_PODS_ANC_CHANGED -> {
+                    val mode = NoiseControlMode.fromBroadcastStatus(
+                        intent.getIntExtra("status", NoiseControlMode.UNKNOWN.broadcastStatus),
+                    )
+                    val cached = intent.getBooleanExtra(EXTRA_STATE_CACHED, false)
+                    val delta = store.onAncChanged(
+                        address = normalizedAddress,
+                        displayName = name,
+                        route = route,
+                        mode = mode,
+                        cached = cached,
+                        nowMs = SystemClock.elapsedRealtime(),
+                    )
+                    syncStoreUpdateToControllers(normalizedAddress, delta)
+                }
+                HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED -> {
+                    val mode = FreeClip2SpatialAudioMode.fromExtraValue(
+                        intent.getStringExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE),
+                    ) ?: return@runCatching
+                    val delta = store.onSpatialChanged(
+                        address = normalizedAddress,
+                        displayName = name,
+                        route = route,
+                        mode = mode,
+                    )
+                    syncStoreUpdateToControllers(normalizedAddress, delta)
+                }
+            }
+        }.onFailure { error ->
+            if (loggedOnce.add("broadcast-error:${error.javaClass.name}")) {
+                Log.w(TAG, "Volume detail state broadcast handling failed", error)
+            }
+        }
+    }
+
+    private fun syncDisconnectedToControllers(address: String) {
+        val snapshot = synchronized(controllers) { controllers.keys.toList() }
+        snapshot.forEach { controller ->
+            postOnControllerHandler(controller) {
+                if (stopped) return@postOnControllerHandler
+                val active = getActiveDevice(controller)
+                if (active != null && activeAddress(active)?.equals(address, ignoreCase = true) == true) {
+                    setActiveDevice(controller, null)
+                    setEarStateMask(controller, 0)
+                }
+            }
+        }
+    }
+
+    private fun syncStoreUpdateToControllers(address: String, delta: ColorOsVolumeDetailDelta) {
+        if (!delta.deviceChanged && !delta.ancChanged && !delta.spatialChanged && !delta.wearChanged) {
+            return
+        }
+        val snapshot = synchronized(controllers) { controllers.keys.toList() }
+        snapshot.forEach { controller ->
+            postOnControllerHandler(controller) {
+                if (stopped) return@postOnControllerHandler
+                val ctx = controllerContext(controller) ?: appContext
+                val mediaTarget = resolveActiveMediaHuaweiDevice(ctx) ?: return@postOnControllerHandler
+                if (!mediaTarget.address.equals(address, ignoreCase = true)) return@postOnControllerHandler
+                syncHuaweiControllerState(controller, mediaTarget, delta)
+            }
+        }
+    }
+
+    private fun syncHuaweiControllerState(
+        controller: Any,
+        resolved: ResolvedHuaweiMediaDevice,
+        delta: ColorOsVolumeDetailDelta,
+    ) {
+        val state = store.get(resolved.address)
+        val earMask = state?.earStateMask() ?: 3
+        val currentActive = getActiveDevice(controller)
+        val newSupportMap = colorOsVolumeSupportMap(resolved.route)
+        if (currentActive == null || !sameActiveDevice(currentActive, resolved.address, resolved.displayName)) {
+            setEarStateMask(controller, earMask)
+            val newDevice = createActiveDevice(resolved.displayName, resolved.address, newSupportMap)
+                ?: return
+            setActiveDevice(controller, newDevice)
+            if (delta.ancChanged) notifyCallbacks(controller, noiseChanged = true)
+            if (delta.spatialChanged) notifyCallbacks(controller, spatialChanged = true)
+            return
+        }
+        var activeChanged = delta.deviceChanged
+        @Suppress("UNCHECKED_CAST")
+        val existingSupport = runCatching {
+            currentActive.method("getSupportType").invoke(currentActive) as? MutableMap<String, List<Int>>
+        }.getOrNull()
+        if (existingSupport != null && existingSupport != newSupportMap) {
+            existingSupport.clear()
+            existingSupport.putAll(newSupportMap)
+            activeChanged = true
+        }
+        if (delta.wearChanged || activeChanged) {
+            setEarStateMask(controller, earMask)
+        }
+        if (activeChanged || delta.ancChanged || delta.spatialChanged) {
+            notifyCallbacks(
+                controller = controller,
+                deviceChanged = activeChanged,
+                noiseChanged = delta.ancChanged,
+                spatialChanged = delta.spatialChanged,
+            )
+        }
+    }
+
+    private fun syncActiveDeviceSupportKey(
+        controller: Any,
+        address: String,
+        key: String,
+        codes: List<Int>,
+    ) {
+        val currentActive = getActiveDevice(controller) ?: return
+        if (activeAddress(currentActive)?.equals(address, ignoreCase = true) != true) return
+        @Suppress("UNCHECKED_CAST")
+        val supportMap = runCatching {
+            currentActive.method("getSupportType").invoke(currentActive) as? MutableMap<String, List<Int>>
+        }.getOrNull() ?: return
+        if (codes.size > 1) {
+            supportMap[key] = codes
+        } else {
+            supportMap.remove(key)
+        }
+    }
+
+    private fun requestMissingModesIfNeeded(context: Context?, resolved: ResolvedHuaweiMediaDevice) {
+        val hostContext = context ?: return
+        val existing = store.get(resolved.address)
+        val now = SystemClock.elapsedRealtime()
+        if (resolved.route.supportsAnc && existing?.ancMode == null) {
+            val key = "anc:${resolved.address}"
+            val lastAt = lastRefreshRequestMs[key] ?: 0L
+            if (now - lastAt >= REFRESH_MIN_INTERVAL_MS) {
+                lastRefreshRequestMs[key] = now
+                dispatchControlBroadcast(
+                    context = hostContext,
+                    action = HuaweiPodsAction.ACTION_HUAWEI_ANC_REFRESH,
+                    address = resolved.address,
+                    route = resolved.route,
+                )
+            }
+        }
+        if (resolved.route.supportsSpatialAudio && existing?.spatialMode == null) {
+            val key = "spatial:${resolved.address}"
+            val lastAt = lastRefreshRequestMs[key] ?: 0L
+            if (now - lastAt >= REFRESH_MIN_INTERVAL_MS) {
+                lastRefreshRequestMs[key] = now
+                dispatchControlBroadcast(
+                    context = hostContext,
+                    action = HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_REFRESH,
+                    address = resolved.address,
+                    route = resolved.route,
+                )
+            }
+        }
+    }
+
+    private fun dispatchControlBroadcast(
+        context: Context,
+        action: String,
+        address: String,
+        route: HuaweiDeviceRoute,
+        fill: Intent.() -> Unit = {},
+    ) {
+        runCatching {
+            context.sendIdentitySharingBroadcast(Intent(action).apply {
+                setPackage(BLUETOOTH_PACKAGE)
+                putExtra("address", address)
+                encodeHuaweiDeviceRouteForBroadcast(route)?.let {
+                    putExtra(HuaweiPodsAction.EXTRA_DEVICE_ROUTE, it)
+                }
+                fill()
+                addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+            })
+        }.onFailure { error ->
+            if (loggedOnce.add("dispatch-error:$action")) {
+                Log.w(TAG, "Failed to dispatch control broadcast action=$action", error)
+            }
+        }
+    }
+
+    private fun resolveActiveMediaHuaweiDevice(context: Context?): ResolvedHuaweiMediaDevice? {
+        val repos = synchronized(mediaRepositories) { mediaRepositories.keys.toList() }
+        for (repo in repos) {
+            val lmm = runCatching { repo.method("getLocalMediaManager").invoke(repo) }.getOrNull()
+                ?: continue
+            val currentDevice = runCatching {
+                lmm.method("getCurrentConnectedDevice").invoke(lmm)
+            }.getOrNull() ?: return null
+            if (!isBluetoothMediaDevice(currentDevice)) {
+                return null
+            }
+            val cachedDevice = runCatching {
+                currentDevice.method("getCachedDevice").invoke(currentDevice)
+            }.getOrNull() ?: return null
+            val address = runCatching {
+                cachedDevice.method("getAddress").invoke(cachedDevice) as? String
+            }.getOrNull()?.trim()?.takeIf(String::isNotBlank)?.uppercase() ?: return null
+            val deviceName = runCatching {
+                cachedDevice.method("getName").invoke(cachedDevice) as? String
+            }.getOrNull()?.takeIf(String::isNotBlank)
+            val route = store.get(address)?.route?.takeIf { it.isSupported }
+                ?: resolveHuaweiDeviceRoute(address, deviceName).takeIf { it.isSupported }
+                ?: return null
+            val displayName = store.get(address)?.displayName
+                ?: deviceName
+                ?: route.displayName
+            return ResolvedHuaweiMediaDevice(address = address, displayName = displayName, route = route)
+        }
+
+        // Hot-reload fallback before LocalMediaDeviceRepository is captured.
+        val audioManager = context?.getSystemService(AudioManager::class.java) ?: return null
+        val activeOutputs = runCatching {
+            audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
+        }.getOrNull().orEmpty()
+        for (info in activeOutputs) {
+            if (info.type != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) continue
+            val address = runCatching { info.address }.getOrNull()
+                ?.trim()?.takeIf(String::isNotBlank)?.uppercase() ?: continue
+            val deviceName = info.productName?.toString()?.takeIf(String::isNotBlank)
+            val route = store.get(address)?.route?.takeIf { it.isSupported }
+                ?: resolveHuaweiDeviceRoute(address, deviceName).takeIf { it.isSupported }
+                ?: continue
+            val displayName = store.get(address)?.displayName
+                ?: deviceName
+                ?: route.displayName
+            return ResolvedHuaweiMediaDevice(address = address, displayName = displayName, route = route)
+        }
+        return null
+    }
+
+    private fun isBluetoothMediaDevice(mediaDevice: Any): Boolean {
+        var cls: Class<*>? = mediaDevice.javaClass
+        while (cls != null) {
+            if (cls.name == BLUETOOTH_MEDIA_DEVICE_CLASS) return true
+            cls = cls.superclass
+        }
+        return false
+    }
+
+    private fun resolveManagedHuaweiByAddress(
+        address: String,
+        controller: Any,
+    ): ResolvedHuaweiMediaDevice? {
+        val normalized = address.trim().takeIf(String::isNotBlank)?.uppercase() ?: return null
+        val storeEntry = store.get(normalized)
+        if (storeEntry != null && storeEntry.route.isSupported) {
+            return ResolvedHuaweiMediaDevice(
+                address = storeEntry.address,
+                displayName = storeEntry.displayName,
+                route = storeEntry.route,
+            )
+        }
+        val active = getActiveDevice(controller)
+        val activeName = if (active != null && activeAddress(active)?.equals(normalized, ignoreCase = true) == true) {
+            activeName(active)
+        } else {
+            null
+        }
+        val route = resolveHuaweiDeviceRoute(normalized, activeName).takeIf { it.isSupported }
+            ?: return null
+        return ResolvedHuaweiMediaDevice(
+            address = normalized,
+            displayName = activeName ?: route.displayName,
+            route = route,
+        )
+    }
+
+    private fun resolveManagedHuaweiFromActiveDevice(active: Any?): ResolvedHuaweiMediaDevice? {
+        val address = activeAddress(active)?.uppercase() ?: return null
+        val storeEntry = store.get(address)
+        if (storeEntry != null && storeEntry.route.isSupported) {
+            return ResolvedHuaweiMediaDevice(
+                address = storeEntry.address,
+                displayName = storeEntry.displayName,
+                route = storeEntry.route,
+            )
+        }
+        val name = activeName(active)
+        val route = resolveHuaweiDeviceRoute(address, name).takeIf { it.isSupported } ?: return null
+        return ResolvedHuaweiMediaDevice(
+            address = address,
+            displayName = name ?: route.displayName,
+            route = route,
+        )
+    }
+
+    private fun isManagedHuaweiActiveDevice(active: Any?): Boolean =
+        resolveManagedHuaweiFromActiveDevice(active) != null
+
+    private fun sameActiveDevice(active: Any, address: String, displayName: String): Boolean =
+        activeAddress(active)?.equals(address, ignoreCase = true) == true &&
+            activeName(active) == displayName
+
+    private fun trackController(controller: Any) {
+        synchronized(controllers) {
+            controllers[controller] = Unit
+        }
+    }
+
+    private fun controllerContext(controller: Any): Context? =
+        runCatching { controller.field("context").get(controller) as? Context }.getOrNull()
+
+    private fun postOnControllerHandler(controller: Any, action: () -> Unit) {
+        val handler = runCatching { controller.field("handler").get(controller) as? Handler }.getOrNull()
+            ?: mainHandler
+        if (Looper.myLooper() == handler.looper) {
+            action()
+        } else {
+            val weakRef = WeakReference(controller)
+            handler.post {
+                if (weakRef.get() != null) action()
+            }
+        }
+    }
+
+    private fun getActiveDevice(controller: Any): Any? =
+        runCatching { controller.method("getActiveDevice").invoke(controller) }.getOrNull()
+
+    private fun setActiveDevice(controller: Any, activeDevice: Any?) {
+        runCatching {
+            val activeDeviceClass = findClass(ACTIVE_DEVICE_CLASS)
+            controller.method("setActiveDevice", activeDeviceClass).invoke(controller, activeDevice)
+        }.onFailure { error ->
+            if (loggedOnce.add("set-active-device-error:${error.javaClass.name}")) {
+                Log.w(TAG, "EarphoneController.setActiveDevice failed", error)
+            }
+        }
+    }
+
+    private fun createActiveDevice(
+        name: String,
+        address: String,
+        supportType: Map<String, List<Int>>,
+    ): Any? = runCatching {
+        val activeDeviceClass = findClass(ACTIVE_DEVICE_CLASS)
+        val ctor = activeDeviceClass.getDeclaredConstructor(
+            String::class.java,
+            String::class.java,
+            Map::class.java,
+        ).apply { isAccessible = true }
+        ctor.newInstance(name, address, supportType)
+    }.onFailure { error ->
+        if (loggedOnce.add("create-active-device-error:${error.javaClass.name}")) {
+            Log.w(TAG, "Unable to instantiate ActiveDevice", error)
+        }
+    }.getOrNull()
+
+    private fun setEarStateMask(controller: Any, mask: Int) {
+        runCatching {
+            val flow = controller.field("_earState").get(controller) ?: return
+            flow.method("setValue", Any::class.java).invoke(flow, mask)
+        }.onFailure { error ->
+            if (loggedOnce.add("set-ear-state-error:${error.javaClass.name}")) {
+                Log.w(TAG, "Unable to update EarphoneController._earState", error)
+            }
+        }
+    }
+
+    private fun notifyCallbacks(
+        controller: Any,
+        deviceChanged: Boolean = false,
+        noiseChanged: Boolean = false,
+        spatialChanged: Boolean = false,
+    ) {
+        val snapshot = runCatching {
+            (controller.field("callbacks").get(controller) as? Set<*>)?.toList().orEmpty()
+        }.getOrDefault(emptyList())
+        snapshot.forEach { callback ->
+            if (callback == null) return@forEach
+            if (deviceChanged) {
+                runCatching { callback.method("onActiveDeviceChanged").invoke(callback) }
+            }
+            if (spatialChanged) {
+                runCatching { callback.method("onSpatialAudioTypeChanged").invoke(callback) }
+            }
+            if (noiseChanged) {
+                runCatching { callback.method("onNoiseReductionTypeChanged").invoke(callback) }
+            }
+        }
+    }
+
+    private fun activeAddress(active: Any?): String? =
+        active?.let { runCatching { it.method("getAddress").invoke(it) as? String }.getOrNull() }
+
+    private fun activeName(active: Any?): String? =
+        active?.let { runCatching { it.method("getName").invoke(it) as? String }.getOrNull() }
+
+    private fun Any.field(name: String): Field {
+        var type: Class<*>? = javaClass
+        while (type != null) {
+            runCatching { return type.getDeclaredField(name).apply { isAccessible = true } }
+            type = type.superclass
+        }
+        throw NoSuchFieldException(name)
+    }
+
+    private fun Any.method(name: String, vararg parameterTypes: Class<*>): Method {
+        var type: Class<*>? = javaClass
+        while (type != null) {
+            runCatching {
+                return type.getDeclaredMethod(name, *parameterTypes).apply { isAccessible = true }
+            }
+            type = type.superclass
+        }
+        throw NoSuchMethodException(name)
+    }
+
+    private data class ResolvedHuaweiMediaDevice(
+        val address: String,
+        val displayName: String,
+        val route: HuaweiDeviceRoute,
+    )
+}

@@ -33,6 +33,7 @@ object HuaweiPodsBroadcastTrustPolicy {
     const val PACKAGE_SMART_AUDIO = "com.huawei.smartaudio"
     const val PACKAGE_HEYTAP_ACCESSORY = "com.heytap.accessory"
     const val PACKAGE_HEYTAP_MYDEVICES = "com.heytap.mydevices"
+    const val PACKAGE_SYSTEMUI = "com.android.systemui"
 
     /** 受信任的控制广播发送方（包括应用自身及被 Hook 的 ColorOS 系统组件） */
     private val trustedAppControlSenders = setOf(
@@ -40,6 +41,22 @@ object HuaweiPodsBroadcastTrustPolicy {
         PACKAGE_BLUETOOTH,
         PACKAGE_HEYTAP_ACCESSORY,
         PACKAGE_HEYTAP_MYDEVICES,
+    )
+
+    /** SystemUI 控制中心音量条二级页仅允许下发降噪/空间音频控制与刷新。 */
+    private val systemUiControlActions = setOf(
+        HuaweiPodsAction.ACTION_ANC_SELECT,
+        HuaweiPodsAction.ACTION_HUAWEI_ANC_REFRESH,
+        HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_SET,
+        HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_REFRESH,
+    )
+
+    private val systemUiStateActions = setOf(
+        HuaweiPodsAction.ACTION_PODS_CONNECTED,
+        HuaweiPodsAction.ACTION_PODS_DISCONNECTED,
+        HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED,
+        HuaweiPodsAction.ACTION_PODS_ANC_CHANGED,
+        HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED,
     )
 
     /** 受信任的蓝牙底层状态广播发送方（由系统蓝牙进程发往各 UI 与宿主） */
@@ -75,6 +92,11 @@ object HuaweiPodsBroadcastTrustPolicy {
         HuaweiPodsAction.canonical(action) in myDevicesStateActions &&
             isTrustedBluetoothStateSender(senderPackage)
 
+    /** SystemUI 控制中心仅接收蓝牙进程上报的耳机状态，不接受其他宿主伪造状态。 */
+    fun shouldAcceptSystemUiStateBroadcast(action: String?, senderPackage: String?): Boolean =
+        HuaweiPodsAction.canonical(action) in systemUiStateActions &&
+            isTrustedBluetoothStateSender(senderPackage)
+
     /** 判断是否为合法的智慧音频发送者 */
     fun isTrustedSmartAudioSender(packageName: String?): Boolean =
         packageName == PACKAGE_SMART_AUDIO
@@ -106,6 +128,8 @@ object HuaweiPodsBroadcastTrustPolicy {
             HuaweiPodsAction.ACTION_HUAWEI_GESTURE_REFRESH,
             HuaweiPodsAction.ACTION_FREECLIP2_AUDIO_SET,
             HuaweiPodsAction.ACTION_FREECLIP2_AUDIO_REFRESH,
+            HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_SET,
+            HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_REFRESH,
             HuaweiPodsAction.ACTION_HUAWEI_EQUALIZER_PRESET_SET,
             HuaweiPodsAction.ACTION_HUAWEI_EQUALIZER_REFRESH,
             HuaweiPodsAction.ACTION_FREECLIP_CONTROL_REQUEST,
@@ -132,6 +156,7 @@ object HuaweiPodsBroadcastTrustPolicy {
             HuaweiPodsAction.ACTION_HUAWEI_WEAR_DETECTION_CHANGED,
             HuaweiPodsAction.ACTION_HUAWEI_GESTURE_CHANGED,
             HuaweiPodsAction.ACTION_FREECLIP2_AUDIO_CHANGED,
+            HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED,
             HuaweiPodsAction.ACTION_HUAWEI_EQUALIZER_CHANGED,
             HuaweiPodsAction.ACTION_FREECLIP_CONTROL_RESULT,
             HuaweiPodsAction.ACTION_FREECLIP_CONTROL_STATE,
@@ -184,7 +209,10 @@ object HuaweiPodsBroadcastTrustPolicy {
         if (action.isNullOrBlank()) return false
         if (action == HuaweiPodsAction.ACTION_SHARED_CONTROL_REQUEST) return senderPackage == PACKAGE_APP
         return when (resolveDomain(action)) {
-            BroadcastActionDomain.APP_CONTROL -> isTrustedAppControlSender(senderPackage)
+            BroadcastActionDomain.APP_CONTROL ->
+                isTrustedAppControlSender(senderPackage) ||
+                    (senderPackage == PACKAGE_SYSTEMUI &&
+                        HuaweiPodsAction.canonical(action) in systemUiControlActions)
             BroadcastActionDomain.BLUETOOTH_STATE -> isTrustedBluetoothStateSender(senderPackage)
             BroadcastActionDomain.SMART_AUDIO -> isTrustedSmartAudioSender(senderPackage)
             BroadcastActionDomain.INTERNAL -> isTrustedInternalSender(senderPackage)

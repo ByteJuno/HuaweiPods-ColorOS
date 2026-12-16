@@ -11,12 +11,14 @@ object HuaweiFreeBuds7Controller {
     private val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS7
 
     @SuppressLint("MissingPermission")
-    private fun accepts(context: Context, device: BluetoothDevice): Boolean =
-        DeviceRoutePrefs.resolve(
+    private fun accepts(context: Context, device: BluetoothDevice): Boolean {
+        if (device.huaweiDeviceRoute() == route) return true
+        return DeviceRoutePrefs.resolve(
             context.getSharedPreferences(ConfigManager.PREFS_NAME, Context.MODE_PRIVATE),
             device.address,
             device.name ?: device.alias,
         ) == route
+    }
 
     fun request(
         context: Context,

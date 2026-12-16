@@ -369,4 +369,93 @@ class HuaweiPodsBroadcastTrustPolicyTest {
             assertFalse(HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(action, "com.random.sender"))
         }
     }
+
+    @Test
+    fun `systemui receives least-privilege volume detail control and state scopes`() {
+        assertEquals(
+            BroadcastActionDomain.APP_CONTROL,
+            HuaweiPodsBroadcastTrustPolicy.resolveDomain(HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_SET),
+        )
+        assertEquals(
+            BroadcastActionDomain.APP_CONTROL,
+            HuaweiPodsBroadcastTrustPolicy.resolveDomain(HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_REFRESH),
+        )
+        assertEquals(
+            BroadcastActionDomain.BLUETOOTH_STATE,
+            HuaweiPodsBroadcastTrustPolicy.resolveDomain(HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED),
+        )
+
+        val allowedControls = listOf(
+            HuaweiPodsAction.ACTION_ANC_SELECT,
+            HuaweiPodsAction.ACTION_HUAWEI_ANC_REFRESH,
+            HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_SET,
+            HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_REFRESH,
+        )
+        allowedControls.forEach { action ->
+            assertTrue(
+                "SystemUI must be allowed to dispatch $action",
+                HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(
+                    action,
+                    HuaweiPodsBroadcastTrustPolicy.PACKAGE_SYSTEMUI,
+                ),
+            )
+        }
+
+        val deniedControls = listOf(
+            HuaweiPodsAction.ACTION_CONNECT_POD_REQUEST,
+            HuaweiPodsAction.ACTION_HUAWEI_GESTURE_SET,
+            HuaweiPodsAction.ACTION_SHARED_CONTROL_REQUEST,
+            HuaweiPodsAction.ACTION_FREECLIP2_AUDIO_SET,
+            HuaweiPodsAction.ACTION_HUAWEI_LEGACY_DEBUG_SEND,
+        )
+        deniedControls.forEach { action ->
+            assertFalse(
+                "SystemUI must NOT be allowed to dispatch $action",
+                HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(
+                    action,
+                    HuaweiPodsBroadcastTrustPolicy.PACKAGE_SYSTEMUI,
+                ),
+            )
+        }
+
+        val allowedStates = listOf(
+            HuaweiPodsAction.ACTION_PODS_CONNECTED,
+            HuaweiPodsAction.ACTION_PODS_DISCONNECTED,
+            HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED,
+            HuaweiPodsAction.ACTION_PODS_ANC_CHANGED,
+            HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED,
+        )
+        allowedStates.forEach { action ->
+            assertTrue(
+                "SystemUI must accept $action from Bluetooth",
+                HuaweiPodsBroadcastTrustPolicy.shouldAcceptSystemUiStateBroadcast(
+                    action,
+                    HuaweiPodsBroadcastTrustPolicy.PACKAGE_BLUETOOTH,
+                ),
+            )
+            assertFalse(
+                "SystemUI must reject $action from untrusted sender",
+                HuaweiPodsBroadcastTrustPolicy.shouldAcceptSystemUiStateBroadcast(
+                    action,
+                    HuaweiPodsBroadcastTrustPolicy.PACKAGE_APP,
+                ),
+            )
+        }
+
+        val deniedStates = listOf(
+            HuaweiPodsAction.ACTION_HUAWEI_GESTURE_CHANGED,
+            HuaweiPodsAction.ACTION_FREECLIP2_AUDIO_CHANGED,
+            HuaweiPodsAction.ACTION_PODS_MAC_RECEIVED,
+            HuaweiPodsAction.ACTION_ANC_SELECT,
+        )
+        deniedStates.forEach { action ->
+            assertFalse(
+                "SystemUI must ignore unrelated action $action",
+                HuaweiPodsBroadcastTrustPolicy.shouldAcceptSystemUiStateBroadcast(
+                    action,
+                    HuaweiPodsBroadcastTrustPolicy.PACKAGE_BLUETOOTH,
+                ),
+            )
+        }
+    }
 }

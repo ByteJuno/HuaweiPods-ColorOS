@@ -83,6 +83,14 @@ object HuaweiFreeBuds7iController {
         send(context, device, packet, "freebuds7i custom-equalizer", onComplete)
     }
 
+    fun requestSpatialAudioMode(
+        context: Context,
+        device: BluetoothDevice,
+        onResult: (FreeClip2SpatialAudioMode?) -> Unit,
+    ) = request(context, device, SPATIAL_AUDIO_QUERY, "spatial-audio-state") { response ->
+        onResult(parseSpatialAudioState(response)?.mode)
+    }
+
     fun requestSettingsState(
         context: Context,
         device: BluetoothDevice,
@@ -280,6 +288,7 @@ object HuaweiFreeBuds7iController {
     private fun isFreeBuds7iTarget(context: Context, device: BluetoothDevice): Boolean {
         val address = runCatching { device.address }.getOrNull()
         if (address == null || !BluetoothAdapter.checkBluetoothAddress(address)) return false
+        if (device.huaweiDeviceRoute() == HuaweiDeviceRoute.HUAWEI_FREEBUDS7I) return true
         val name = runCatching {
             device.name?.takeIf(String::isNotBlank) ?: device.alias?.takeIf(String::isNotBlank)
         }.getOrNull()
