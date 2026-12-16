@@ -191,6 +191,13 @@ class OfficialSmartAudioResourceTest {
     }
 
     @Test
+    fun `accepts current FreeClip 2 blue CDN size drift`() {
+        assertTrue(
+            OfficialSmartAudioResource.isArchiveSizePlausible(37_065_871L, 35_198),
+        )
+    }
+
+    @Test
     fun `rejects archive sizes outside the bounded metadata tolerance`() {
         assertFalse(OfficialSmartAudioResource.isArchiveSizePlausible(1_024L, 18_073))
         assertFalse(OfficialSmartAudioResource.isArchiveSizePlausible(17_500_000L, 18_073))
