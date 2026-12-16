@@ -145,7 +145,7 @@
     <string name="freeclip_drop_reminder_summary">在 ColorOS 上由耳机播放掉落提示音；手机通知与语音播报属于华为手机能力</string>
     <string name="notification_btn_disconnect">断开连接</string>
     <string name="restart_scope_title">重启作用域</string>
-    <string name="restart_scope_summary">选择要通过 root 重启的作用域软件。</string>
+    <string name="restart_scope_summary">选择要通过 root 重启的作用域软件；更新版本或涉及系统界面 / L2HC 改动时建议直接重启手机以彻底生效。</string>
     <string name="restart_scope_running">正在重启作用域，请稍候（通常只需几秒）…</string>
     <string name="restart_scope_success">作用域已完整重启</string>
     <string name="restart_scope_incomplete">作用域进程已停止，但新 Hook 尚未就绪</string>
@@ -164,7 +164,7 @@
     <string name="documentation_hero_summary">核心步骤直接内置，无需跳转浏览器</string>
     <string name="documentation_quick_start">快速开始</string>
     <string name="documentation_quick_start_step_1">在 LSPosed 中启用 HuaweiPods，并勾选蓝牙、我的设备、快速设备连接作用域（可选智慧音频）。</string>
-    <string name="documentation_quick_start_step_2">返回首页使用“重启作用域”，等待核心蓝牙服务重新就绪。</string>
+    <string name="documentation_quick_start_step_2">首次启用或更新版本后建议直接重启手机，也可返回首页使用“重启作用域”等待核心蓝牙服务重新就绪。</string>
     <string name="documentation_quick_start_step_3">先在系统蓝牙完成配对，再进入耳机页选择当前设备。</string>
     <string name="documentation_images">耳机图片</string>
     <string name="documentation_images_step_1">支持的新机型会从耳机协议读取型号与配色，并从华为官方 CDN 下载图片。</string>
@@ -227,11 +227,11 @@
     <string name="update_available_summary">当前版本：%1$s\n最新版本：%2$s</string>
     <string name="update_release_notes">更新内容</string>
     <string name="update_release_notes_empty">本次发布没有填写更新说明。</string>
-    <string name="update_install_restart_hint">安装新版本后重新打开 HuaweiPods，应用会继续提示你重启所选作用域。</string>
+    <string name="update_install_restart_hint">安装新版本后建议直接重启手机，让蓝牙、系统界面与 Native Hook 彻底生效；也可重新打开 HuaweiPods 重启所选作用域。</string>
     <string name="update_go_to_release">前往更新</string>
     <string name="update_completed_title">更新完成</string>
     <string name="update_completed_summary">HuaweiPods 已更新至 %1$s</string>
-    <string name="update_restart_recommended">建议重启作用域，让新版 Hook 与界面改动完整生效。</string>
+    <string name="update_restart_recommended">建议直接重启手机，让新版蓝牙、系统界面与 Native Hook 彻底生效；若暂不重启整机，也可先尝试重启作用域。</string>
     <string name="update_restart_scope">重启作用域</string>
     <string name="update_later">稍后</string>
     <string name="preview_update_dialog">预览更新弹窗</string>
@@ -266,7 +266,7 @@
     <string name="huawei_equalizer_title">自定义均衡器</string>
     <string name="huawei_equalizer_summary">编辑前会先读取耳机当前曲线</string>
     <string name="l2hc_enabled">启用 L2HC 2.0 编码（实验性）</string>
-    <string name="l2hc_enabled_summary">向系统蓝牙注入华为 L2HC 2.0 编解码（完全生效或关闭需重启蓝牙）</string>
+    <string name="l2hc_enabled_summary">向系统蓝牙注入华为 L2HC 2.0 编解码（完全生效或关闭建议重启手机；部分机型如 FreeClip 2 在 L2HC 下可能与空间音频互斥，可在开发者选项临时切回 AAC）</string>
     <string name="l2hc_bitrate">L2HC 码率档位</string>
     <string name="l2hc_bitrate_summary">选择自适应码率或锁定目标码率</string>
     <string name="l2hc_bitrate_adaptive">自适应码率（推荐）</string>

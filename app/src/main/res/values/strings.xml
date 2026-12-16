@@ -144,7 +144,7 @@
     <string name="freeclip_drop_reminder_summary">On ColorOS the earbuds play the drop alert; phone notifications and voice announcements require a Huawei phone</string>
     <string name="notification_btn_disconnect">Disconnect</string>
     <string name="restart_scope_title">Restart Scope</string>
-    <string name="restart_scope_summary">Select apps to restart with root.</string>
+    <string name="restart_scope_summary">Select apps to restart with root. After updates or SystemUI / L2HC changes, rebooting the phone is recommended for complete effect.</string>
     <string name="restart_scope_running">Restarting scopes. This usually takes only a few seconds…</string>
     <string name="restart_scope_success">Scope fully restarted</string>
     <string name="restart_scope_incomplete">Scope processes stopped, but the new hooks are not ready</string>
@@ -163,7 +163,7 @@
     <string name="documentation_hero_summary">Core instructions are built in, with no browser required</string>
     <string name="documentation_quick_start">Quick start</string>
     <string name="documentation_quick_start_step_1">Enable HuaweiPods in LSPosed and select the Bluetooth, My Devices, and Quick Device Connect scopes (Huawei AI Life audio is optional).</string>
-    <string name="documentation_quick_start_step_2">Use Restart scopes on the home page and wait for the Bluetooth service to become ready.</string>
+    <string name="documentation_quick_start_step_2">Reboot the phone after initial setup or updates (recommended), or use Restart Scope on the home page and wait for Bluetooth to become ready.</string>
     <string name="documentation_quick_start_step_3">Pair in system Bluetooth first, then select the connected device in HuaweiPods.</string>
     <string name="documentation_images">Earphone images</string>
     <string name="documentation_images_step_1">Supported newer models report their model and color through the earphone protocol; images are downloaded from the official Huawei CDN.</string>
@@ -226,11 +226,11 @@
     <string name="update_available_summary">Current: %1$s\nLatest: %2$s</string>
     <string name="update_release_notes">What’s new</string>
     <string name="update_release_notes_empty">No release notes were provided for this version.</string>
-    <string name="update_install_restart_hint">After installing the new version, reopen HuaweiPods and restart the selected scopes when prompted.</string>
+    <string name="update_install_restart_hint">After installing the new version, rebooting the phone is recommended so Bluetooth, SystemUI, and native hooks take full effect; you can also reopen HuaweiPods to restart selected scopes.</string>
     <string name="update_go_to_release">Open release</string>
     <string name="update_completed_title">Update complete</string>
     <string name="update_completed_summary">HuaweiPods has been updated to %1$s</string>
-    <string name="update_restart_recommended">Restart the scope apps so the new hooks and UI changes take full effect.</string>
+    <string name="update_restart_recommended">Rebooting the phone is recommended so the updated Bluetooth, SystemUI, and native hooks take full effect. You can also try restarting scopes first.</string>
     <string name="update_restart_scope">Restart scope</string>
     <string name="update_later">Later</string>
     <string name="preview_update_dialog">Preview update dialog</string>
@@ -265,7 +265,7 @@
     <string name="huawei_equalizer_title">Custom equalizer</string>
     <string name="huawei_equalizer_summary">Reads the current earphone curve before editing</string>
     <string name="l2hc_enabled">Enable L2HC 2.0 (Experimental)</string>
-    <string name="l2hc_enabled_summary">Inject Huawei L2HC 2.0 codec into Bluetooth stack (takes full effect after restarting Bluetooth)</string>
+    <string name="l2hc_enabled_summary">Inject Huawei L2HC 2.0 codec into Bluetooth stack (reboot recommended for full effect; some models like FreeClip 2 disable onboard spatial audio under L2HC—switch back to AAC in Developer Options if needed)</string>
     <string name="l2hc_bitrate">L2HC Bitrate Mode</string>
     <string name="l2hc_bitrate_summary">Choose adaptive bitrate or lock a target rate</string>
     <string name="l2hc_bitrate_adaptive">Adaptive (Recommended)</string>
