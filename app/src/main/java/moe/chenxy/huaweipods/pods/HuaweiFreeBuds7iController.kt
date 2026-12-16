@@ -97,9 +97,9 @@ object HuaweiFreeBuds7iController {
             if (!stillCurrent()) return@transact onResult(null)
             val actual = response?.let { parseSpatialAudioState(it)?.mode }
             if (actual == mode) return@transact onResult(actual)
-            // Retry an absolute setting once only on an explicit mismatch. If no report
-            // arrived, the write may already have taken effect: retry just the query.
-            val retry = if (actual != null) spatialAudioModePacket(mode) else null
+            // Retry an absolute setting once on explicit mismatch or transport failure (`response == null`).
+            // If a non-null report arrived without our feature value (e.g. echo only), retry just the query.
+            val retry = if (response == null || actual != null) spatialAudioModePacket(mode) else null
             transact(retry) { second ->
                 val latest = second?.let { parseSpatialAudioState(it)?.mode }
                 onResult(if (stillCurrent()) latest ?: actual else null)

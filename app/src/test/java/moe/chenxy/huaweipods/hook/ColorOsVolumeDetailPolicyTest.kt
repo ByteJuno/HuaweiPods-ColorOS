@@ -45,6 +45,46 @@ class ColorOsVolumeDetailPolicyTest {
     }
 
     @Test
+    fun `unregister preserves managed active device only when callbacks empty and active media matches`() {
+        val addr = "AA:BB:CC:DD:EE:FF"
+        assertTrue(
+            shouldPreserveManagedActiveDeviceOnUnregister(
+                callbacksWillBeEmpty = true,
+                activeAddress = addr,
+                activeMediaHuaweiAddress = "aa:bb:cc:dd:ee:ff",
+            ),
+        )
+        assertFalse(
+            shouldPreserveManagedActiveDeviceOnUnregister(
+                callbacksWillBeEmpty = false,
+                activeAddress = addr,
+                activeMediaHuaweiAddress = addr,
+            ),
+        )
+        assertFalse(
+            shouldPreserveManagedActiveDeviceOnUnregister(
+                callbacksWillBeEmpty = true,
+                activeAddress = addr,
+                activeMediaHuaweiAddress = null,
+            ),
+        )
+        assertFalse(
+            shouldPreserveManagedActiveDeviceOnUnregister(
+                callbacksWillBeEmpty = true,
+                activeAddress = addr,
+                activeMediaHuaweiAddress = "11:22:33:44:55:66",
+            ),
+        )
+        assertFalse(
+            shouldPreserveManagedActiveDeviceOnUnregister(
+                callbacksWillBeEmpty = true,
+                activeAddress = " ",
+                activeMediaHuaweiAddress = addr,
+            ),
+        )
+    }
+
+    @Test
     fun `support codes match verified model capabilities`() {
         assertEquals(
             listOf(1, 5, 2),

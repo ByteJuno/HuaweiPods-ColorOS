@@ -58,6 +58,20 @@ internal fun restoreVolumeSupport(
     return changed
 }
 
+/**
+ * Determines whether `EarphoneController.unregisterCallback` should keep `activeDevice`
+ * instead of clearing it to `null` when the last tile callback unregisters on dialog dismiss.
+ */
+internal fun shouldPreserveManagedActiveDeviceOnUnregister(
+    callbacksWillBeEmpty: Boolean,
+    activeAddress: String?,
+    activeMediaHuaweiAddress: String?,
+): Boolean =
+    callbacksWillBeEmpty &&
+        !activeAddress.isNullOrBlank() &&
+        !activeMediaHuaweiAddress.isNullOrBlank() &&
+        activeAddress.equals(activeMediaHuaweiAddress, ignoreCase = true)
+
 internal fun noiseModeToColorOsCode(mode: NoiseControlMode?): Int = when (mode) {
     NoiseControlMode.NOISE_CANCELLATION -> COLOR_OS_NOISE_ANC
     NoiseControlMode.TRANSPARENCY -> COLOR_OS_NOISE_TRANSPARENCY

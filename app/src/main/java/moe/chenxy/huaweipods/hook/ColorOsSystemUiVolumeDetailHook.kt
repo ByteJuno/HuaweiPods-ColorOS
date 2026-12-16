@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.os.Handler
@@ -44,6 +45,10 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         "com.oplus.systemui.qs.slider.detail.data.EarphoneController"
     private const val ACTIVE_DEVICE_CLASS =
         "com.oplus.systemui.qs.slider.detail.data.EarphoneController\$ActiveDevice"
+    private const val EARPHONE_CALLBACK_CLASS =
+        "com.oplus.systemui.qs.slider.detail.data.EarphoneController\$Callback"
+    private const val SLIDER_TILE_REPO_CLASS =
+        "com.oplus.systemui.qs.slider.detail.data.OplusQsSliderDetailTileRepository"
     private const val LOCAL_MEDIA_REPO_CLASS =
         "com.oplus.systemui.qs.slider.detail.data.OplusQsLocalMediaDeviceRepository"
     private const val VOLUME_TILE_CONTROLLER_CLASS =
@@ -54,6 +59,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         "com.oplus.systemui.qs.slider.detail.tile.volume.SpatialAudioDetailTile"
     private const val BLUETOOTH_MEDIA_DEVICE_CLASS =
         "com.android.settingslib.media.BluetoothMediaDevice"
+    private const val VOLUME_DETAIL_TYPE = 2
     private const val EXTRA_STATE_CACHED = "state_cached"
     private const val REFRESH_MIN_INTERVAL_MS = 3_000L
 
@@ -96,6 +102,8 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
             .onFailure { Log.w(TAG, "EarphoneController hook failed", it) }
         runCatching { hookLongClickTiles() }
             .onFailure { Log.w(TAG, "Volume detail tile long-click hook failed", it) }
+        runCatching { hookVolumeDetailExpansion() }
+            .onFailure { Log.w(TAG, "Volume detail expansion hook unavailable", it) }
 
         Log.i(TAG, "ColorOS 17 volume detail hooks installed")
     }
@@ -260,7 +268,9 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         fun before(name: String, vararg types: Class<*>, block: HookParam.() -> Unit) {
             installVolumeDetailMethod(controllerClass, name, *types) { hookBefore(it, block) }
                 .onFailure { error ->
-                    if (error is NoSuchMethodException && name in setOf("refreshWearState", "refreshSupportType")) {
+                    if (error is NoSuchMethodException &&
+                        name in setOf("refreshWearState", "refreshSupportType", "unregisterCallback")
+                    ) {
                         Log.i(TAG, "Optional EarphoneController.$name unavailable")
                     } else {
                         Log.w(TAG, "Unable to hook EarphoneController.$name", error)
@@ -289,9 +299,49 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         before("refreshSupportType") {
             if (stopped) return@before
             val controller = instance ?: return@before
+            trackController(controller)
             val target = resolveManagedHuaweiFromActiveDevice(getActiveDevice(controller)) ?: return@before
             syncHuaweiControllerState(controller, target, ColorOsVolumeDetailDelta(wearChanged = true))
             result = null
+        }
+
+        runCatching { findClass(EARPHONE_CALLBACK_CLASS) }.getOrNull()?.let { callbackClass ->
+            before("unregisterCallback", callbackClass) {
+                if (stopped) return@before
+                val controller = instance ?: return@before
+                trackController(controller)
+                val callback = args.getOrNull(0)
+                val active = getActiveDevice(controller)
+                if (!isManagedHuaweiActiveDevice(active)) return@before
+                val activeAddr = activeAddress(active) ?: return@before
+                val ctx = controllerContext(controller) ?: appContext
+                val mediaTarget = resolveActiveMediaHuaweiDevice(ctx)
+                @Suppress("UNCHECKED_CAST")
+                val callbacks = runCatching {
+                    controller.field("callbacks").get(controller) as? MutableSet<Any?>
+                }.getOrNull() ?: return@before
+                val willBeEmpty = callbacks.isEmpty() ||
+                    (callbacks.size == 1 && callback != null && callbacks.contains(callback))
+                if (!shouldPreserveManagedActiveDeviceOnUnregister(
+                        callbacksWillBeEmpty = willBeEmpty,
+                        activeAddress = activeAddr,
+                        activeMediaHuaweiAddress = mediaTarget?.address,
+                    )
+                ) {
+                    return@before
+                }
+                if (callback != null) {
+                    runCatching { callbacks.remove(callback) }
+                }
+                if (callbacks.isEmpty() && ctx != null) {
+                    runCatching {
+                        val observer = controller.field("contentObserver")
+                            .get(controller) as? android.database.ContentObserver
+                        if (observer != null) ctx.contentResolver.unregisterContentObserver(observer)
+                    }
+                }
+                result = null
+            }
         }
 
         before("refreshWearState") {
@@ -441,6 +491,78 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 }
             }
         }
+    }
+
+    private fun hookVolumeDetailExpansion() {
+        for (className in listOf(NOISE_TILE_CLASS, SPATIAL_TILE_CLASS)) {
+            val tileClass = runCatching { findClass(className) }.getOrNull() ?: continue
+            tileClass.declaredConstructors.forEach { ctor ->
+                ctor.isAccessible = true
+                hookConstructorAfter(ctor) {
+                    if (stopped) return@hookConstructorAfter
+                    val tile = instance ?: return@hookConstructorAfter
+                    val controller = runCatching { tile.field("earphoneController").get(tile) }.getOrNull()
+                        ?: return@hookConstructorAfter
+                    trackController(controller)
+                    ensureControllerSyncedBeforeAvailability(controller)
+                }
+            }
+        }
+
+        val repoClass = runCatching { findClass(SLIDER_TILE_REPO_CLASS) }.getOrNull() ?: return
+        val createTilesMethod = runCatching {
+            repoClass.getDeclaredMethod("createTiles", Int::class.javaPrimitiveType!!).apply { isAccessible = true }
+        }.getOrNull() ?: return
+        hookBefore(createTilesMethod) {
+            if (stopped) return@hookBefore
+            if ((args.getOrNull(0) as? Int) != VOLUME_DETAIL_TYPE) return@hookBefore
+            val snapshot = synchronized(controllers) { controllers.keys.toList() }
+            snapshot.forEach(::ensureControllerSyncedBeforeAvailability)
+        }
+    }
+
+    private fun ensureControllerSyncedBeforeAvailability(controller: Any) {
+        val ctx = controllerContext(controller) ?: appContext
+        if (ctx != null) ensureAttached(ctx)
+        val resolved = resolveActiveMediaHuaweiDevice(ctx) ?: return
+        val expectedSupport = colorOsVolumeSupportMap(resolved.route)
+        val earMask = store.get(resolved.address)?.earStateMask() ?: 3
+        val currentActive = getActiveDevice(controller)
+        if (currentActive != null && sameActiveDevice(currentActive, resolved.address, resolved.displayName)) {
+            @Suppress("UNCHECKED_CAST")
+            val existingSupport = runCatching {
+                currentActive.method("getSupportType").invoke(currentActive) as? MutableMap<String, List<Int>>
+            }.getOrNull()
+            if (existingSupport != null) {
+                restoreVolumeSupport(existingSupport, expectedSupport)
+            }
+            setEarStateMask(controller, earMask)
+            requestMissingModesIfNeeded(ctx, resolved)
+            return
+        }
+        val newDevice = createActiveDevice(resolved.displayName, resolved.address, expectedSupport)
+            ?: return
+        if (currentActive != null && !isManagedHuaweiActiveDevice(currentActive)) {
+            postOnControllerHandler(controller) {
+                runCatching {
+                    val activeDeviceClass = findClass(ACTIVE_DEVICE_CLASS)
+                    controller.method("observeWearState", activeDeviceClass, Int::class.javaPrimitiveType!!)
+                        .invoke(controller, currentActive, 0)
+                }
+            }
+        }
+        setEarStateMask(controller, earMask)
+        runCatching {
+            controller.field("activeDevice").set(controller, newDevice)
+        }.onFailure { error ->
+            if (loggedOnce.add("set-active-device-field-error:${error.javaClass.name}")) {
+                Log.w(TAG, "Unable to set EarphoneController.activeDevice directly", error)
+            }
+        }
+        postOnControllerHandler(controller) {
+            if (!stopped) notifyCallbacks(controller, deviceChanged = true)
+        }
+        requestMissingModesIfNeeded(ctx, resolved)
     }
 
     private fun handleStateBroadcast(intent: Intent) {
@@ -673,16 +795,16 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 ?: continue
             val currentDevice = runCatching {
                 lmm.method("getCurrentConnectedDevice").invoke(lmm)
-            }.getOrNull() ?: return null
+            }.getOrNull() ?: continue
             if (!isBluetoothMediaDevice(currentDevice)) {
                 return null
             }
             val cachedDevice = runCatching {
                 currentDevice.method("getCachedDevice").invoke(currentDevice)
-            }.getOrNull() ?: return null
+            }.getOrNull() ?: continue
             val address = runCatching {
                 cachedDevice.method("getAddress").invoke(cachedDevice) as? String
-            }.getOrNull()?.trim()?.takeIf(String::isNotBlank)?.uppercase() ?: return null
+            }.getOrNull()?.trim()?.takeIf(String::isNotBlank)?.uppercase() ?: continue
             val deviceName = runCatching {
                 cachedDevice.method("getName").invoke(cachedDevice) as? String
             }.getOrNull()?.takeIf(String::isNotBlank)
@@ -695,13 +817,32 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
             return ResolvedHuaweiMediaDevice(address = address, displayName = displayName, route = route)
         }
 
-        // Hot-reload fallback before LocalMediaDeviceRepository is captured.
+        // Fallback when LocalMediaDeviceRepository is not yet captured or reports null transiently.
         val audioManager = context?.getSystemService(AudioManager::class.java) ?: return null
+        val mediaAttributes = AudioAttributes.Builder()
+            .setUsage(AudioAttributes.USAGE_MEDIA)
+            .setContentType(AudioAttributes.CONTENT_TYPE_MUSIC)
+            .build()
+        val routedOutputs = runCatching {
+            (audioManager.method("getDevicesForAttributes", AudioAttributes::class.java)
+                .invoke(audioManager, mediaAttributes) as? Collection<*>)
+                ?.filterIsInstance<AudioDeviceInfo>()
+        }.getOrNull()?.takeIf { it.isNotEmpty() }
+        if (routedOutputs != null) {
+            return resolveHuaweiAudioOutput(routedOutputs)
+        }
+
         val activeOutputs = runCatching {
             audioManager.getDevices(AudioManager.GET_DEVICES_OUTPUTS)
-        }.getOrNull().orEmpty()
-        for (info in activeOutputs) {
-            if (info.type != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP) continue
+        }.getOrNull().orEmpty().asList()
+        return resolveHuaweiAudioOutput(activeOutputs)
+    }
+
+    private fun resolveHuaweiAudioOutput(outputs: List<AudioDeviceInfo>): ResolvedHuaweiMediaDevice? {
+        for (info in outputs) {
+            if (info.type != AudioDeviceInfo.TYPE_BLUETOOTH_A2DP &&
+                info.type != AudioDeviceInfo.TYPE_BLE_HEADSET
+            ) continue
             val address = runCatching { info.address }.getOrNull()
                 ?.trim()?.takeIf(String::isNotBlank)?.uppercase() ?: continue
             val deviceName = info.productName?.toString()?.takeIf(String::isNotBlank)
@@ -850,9 +991,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         noiseChanged: Boolean = false,
         spatialChanged: Boolean = false,
     ) {
-        val snapshot = runCatching {
-            (controller.field("callbacks").get(controller) as? Set<*>)?.toList().orEmpty()
-        }.getOrDefault(emptyList())
+        val snapshot = snapshotCallbacks(controller)
         snapshot.forEach { callback ->
             if (callback == null) return@forEach
             if (deviceChanged) {
@@ -865,6 +1004,19 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 runCatching { callback.method("onNoiseReductionTypeChanged").invoke(callback) }
             }
         }
+    }
+
+    private fun snapshotCallbacks(controller: Any): List<Any?> {
+        repeat(2) {
+            try {
+                return (controller.field("callbacks").get(controller) as? Set<*>)?.toList().orEmpty()
+            } catch (_: ConcurrentModificationException) {
+                // Retry once if another SystemUI thread mutates callbacks concurrently.
+            } catch (_: Throwable) {
+                return emptyList()
+            }
+        }
+        return emptyList()
     }
 
     private fun activeAddress(active: Any?): String? =

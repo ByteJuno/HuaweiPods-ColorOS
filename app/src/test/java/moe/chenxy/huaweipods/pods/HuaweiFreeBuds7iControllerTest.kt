@@ -55,6 +55,21 @@ class HuaweiFreeBuds7iControllerTest {
     }
 
     @Test
+    fun `transport failure retries the write once before giving up`() {
+        val mode = FreeClip2SpatialAudioMode.FIXED
+        val fixed = hex("5A000C002BB40101180201020301030A21")
+        val writes = mutableListOf<ByteArray?>()
+        val results = mutableListOf<FreeClip2SpatialAudioMode?>()
+        HuaweiFreeBuds7iController.writeSpatialVerified(mode, { true }, { results += it }) { write, reply ->
+            writes += write
+            if (writes.size == 1) reply(null) else reply(fixed)
+        }
+        assertEquals(2, writes.size)
+        writes.forEach { assertArrayEquals(HuaweiFreeBuds7iController.spatialAudioModePacket(mode), it) }
+        assertEquals(listOf(mode), results)
+    }
+
+    @Test
     fun `verified feature packets match the 7i capture`() {
         assertArrayEquals(
             hex("5A0006002B10010100B977"),

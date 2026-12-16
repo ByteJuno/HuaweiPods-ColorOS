@@ -822,7 +822,7 @@ private fun FreeBuds7iReadbackEffect(
         }
         onDispose {
             disposed = true
-            if (registered) context.unregisterReceiver(receiver)
+            if (registered) runCatching { context.unregisterReceiver(receiver) }
         }
     }
 }
