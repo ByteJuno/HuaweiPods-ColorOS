@@ -61,6 +61,7 @@ import moe.chenxy.huaweipods.ui.components.FreeBuds5Controls
 import moe.chenxy.huaweipods.ui.components.FreeBuds4eControls
 import moe.chenxy.huaweipods.ui.components.FreeBuds6iControls
 import moe.chenxy.huaweipods.ui.components.FreeBuds7iControls
+import moe.chenxy.huaweipods.ui.components.FreeBudsProControls
 import moe.chenxy.huaweipods.ui.components.FreeBudsPro5Controls
 import moe.chenxy.huaweipods.ui.components.FreeClipControls
 import moe.chenxy.huaweipods.ui.components.FreeClip2Controls
@@ -472,7 +473,13 @@ private fun LazyListScope.podControlItems(
         }
     }
 
-    if (deviceRoute.supportsGestureConfiguration && !gestureControlEnabled) {
+    if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO) {
+        item {
+            Card(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+                FreeBudsProControls(connectedDeviceAddress)
+            }
+        }
+    } else if (deviceRoute.supportsGestureConfiguration && !gestureControlEnabled) {
         item {
             HuaweiGestureControls(
                 route = deviceRoute,

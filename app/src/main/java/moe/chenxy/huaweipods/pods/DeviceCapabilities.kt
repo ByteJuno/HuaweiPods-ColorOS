@@ -19,6 +19,7 @@ enum class HuaweiDeviceRoute {
     HUAWEI_FREEARC,
     HUAWEI_EYEWEAR,
     HUAWEI_EYEWEAR2,
+    HUAWEI_FREEBUDS_PRO,
     UNSUPPORTED,
 }
 
@@ -124,6 +125,17 @@ private val routeCapabilities = linkedMapOf(
         supportsRfcommBattery = true,
         supportsGestureConfiguration = true,
         supportsLowLatencyControl = true,
+        hasChargingCase = true,
+    ),
+    HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO to HuaweiDeviceCapabilities(
+        displayName = "HUAWEI FreeBuds Pro",
+        aliases = setOf("huaweifreebudspro", "freebudspro"),
+        supportsDiscreteAncLevels = true,
+        supportsGestureConfiguration = true,
+        supportsAnc = true,
+        supportsTransparency = true,
+        supportsAncStateReadback = true,
+        supportsRfcommBattery = true,
         hasChargingCase = true,
     ),
     HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3 to HuaweiDeviceCapabilities(
@@ -240,6 +252,7 @@ private val broadcastValueByRoute = mapOf(
     HuaweiDeviceRoute.HUAWEI_FREEBUDS_SE4_ANC to "HUAWEI_FREEBUDS_SE4_ANC",
     HuaweiDeviceRoute.HUAWEI_FREEBUDS6I to "HUAWEI_FREEBUDS6I",
     HuaweiDeviceRoute.HUAWEI_FREEBUDS6 to "HUAWEI_FREEBUDS6",
+    HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO to "HUAWEI_FREEBUDS_PRO",
     HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3 to "HUAWEI_FREEBUDS_PRO3",
     HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO4 to "HUAWEI_FREEBUDS_PRO4",
     HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5 to "HUAWEI_FREEBUDS_PRO5",

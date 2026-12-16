@@ -10,7 +10,7 @@ internal data class HuaweiAncLevelOption(
 )
 
 /**
- * FreeBuds 5i / 6i 实机抓包与官方控件实现共同确认：智慧动态=3、轻度=1、均衡=0、深度=2。
+ * 初代 FreeBuds Pro / 5i / 6i 实机回读与官方控件实现共同确认：智慧动态=3、轻度=1、均衡=0、深度=2。
  * MIUI 菜单恰好使用相同的四个值，因此这里不能复用 Pro 3 的映射。
  */
 private val freeBuds6iAncOptions = listOf(
@@ -59,6 +59,7 @@ internal val HuaweiDeviceRoute.ancLevelOptions: List<HuaweiAncLevelOption>
         HuaweiDeviceRoute.HUAWEI_FREEBUDS4E -> freeBuds4eAncOptions
         HuaweiDeviceRoute.HUAWEI_FREEBUDS_SE4_ANC -> freeBudsSe4AncOptions
         HuaweiDeviceRoute.HUAWEI_FREEBUDS5I,
+        HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO,
         HuaweiDeviceRoute.HUAWEI_FREEBUDS6I,
         HuaweiDeviceRoute.HUAWEI_FREEBUDS7I,
         -> freeBuds6iAncOptions
@@ -89,6 +90,7 @@ internal fun HuaweiDeviceRoute.supportsAncSubMode(value: Int): Boolean =
  */
 internal val HuaweiDeviceRoute.transparencySubModes: Set<Int>
     get() = when (this) {
+        HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO,
         HuaweiDeviceRoute.HUAWEI_FREEBUDS6I,
         HuaweiDeviceRoute.HUAWEI_FREEBUDS7I,
         -> setOf(0x01, 0x02)
@@ -100,6 +102,7 @@ internal val HuaweiDeviceRoute.transparencySubModes: Set<Int>
 
 internal val HuaweiDeviceRoute.defaultTransparencySubMode: Int?
     get() = when (this) {
+        HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO,
         HuaweiDeviceRoute.HUAWEI_FREEBUDS6I,
         HuaweiDeviceRoute.HUAWEI_FREEBUDS7I,
         HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5,

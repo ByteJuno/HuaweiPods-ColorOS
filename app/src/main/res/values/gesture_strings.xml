@@ -40,4 +40,9 @@
     <string name="huawei_gesture_send_failed">Could not send the gesture setting. Check the connection and try again.</string>
     <string name="huawei_gesture_local_state_hint">The displayed state is the last setting successfully sent from HuaweiPods.</string>
     <string name="huawei_gesture_readback_hint">The displayed state is synchronized with the settings confirmed by the earbuds.</string>
+    <string name="pro_cycle">Press and hold cycle (both earbuds)</string>
+    <string name="pro_cycle_anc_off">ANC and off</string>
+    <string name="pro_cycle_all">ANC, awareness and off</string>
+    <string name="pro_cycle_anc_ambient">ANC and awareness</string>
+    <string name="pro_cycle_ambient_off">Awareness and off</string>
 </resources>

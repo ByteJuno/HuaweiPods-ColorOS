@@ -404,7 +404,7 @@ private fun FreeClip2Section(titleRes: Int, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun FeatureToggle(
+internal fun FeatureToggle(
     titleRes: Int,
     value: Boolean?,
     available: Boolean = true,
@@ -426,7 +426,7 @@ private fun FeatureToggle(
 }
 
 @Composable
-private fun <T> EnumPreference(
+internal fun <T> EnumPreference(
     title: String,
     selected: T?,
     values: List<T>,

@@ -65,8 +65,12 @@ internal object HuaweiDeviceInfoIdentityParser {
             if (valueEnd > tlvEnd) return null
             when (type) {
                 TYPE_MODEL_CODE -> {
-                    if (length != 2 || modelCode != null) return null
-                    modelCode = "%02X%02X".format(frame.u8(valueStart), frame.u8(valueStart + 1))
+                    if (modelCode != null) return null
+                    modelCode = when (length) {
+                        1 -> "%02X".format(frame.u8(valueStart))
+                        2 -> "%02X%02X".format(frame.u8(valueStart), frame.u8(valueStart + 1))
+                        else -> return null
+                    }
                 }
 
                 TYPE_MODEL -> {
@@ -95,9 +99,11 @@ internal object HuaweiDeviceInfoIdentityParser {
             index = valueEnd
         }
         val confirmedModelId = modelId ?: return null
+        // 初代 FreeBuds Pro 仅上报一个字节 3C；不能把任意截短的型号当成有效身份。
+        val legacyPro = modelCode == "3C" && confirmedModelId == "00003C" && modelPrefixFromModel == "BTFT0003"
         if (
             confirmedModelId == COMMON_RESOURCE_MODEL_ID ||
-            modelCode != confirmedModelId.takeLast(4) ||
+            (!legacyPro && modelCode != confirmedModelId.takeLast(4)) ||
             declaredModelPrefix != modelPrefixFromModel
         ) {
             return null

@@ -256,7 +256,10 @@ class HuaweiAncPacketsTest {
         enabledHuaweiDeviceRoutes()
             .filter { it.supportsRfcommBattery }
             .forEach { route ->
-                assertArrayEquals(route.name, query, HuaweiAncPackets.deviceInfoQuery(route))
+                val expected = if (route == HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO) {
+                    hex("5A000B00010702000A000F0019005499")
+                } else query
+                assertArrayEquals(route.name, expected, HuaweiAncPackets.deviceInfoQuery(route))
             }
         assertNull(HuaweiAncPackets.deviceInfoQuery(HuaweiDeviceRoute.HUAWEI_FREEBUDS3))
         assertNull(HuaweiAncPackets.deviceInfoQuery(HuaweiDeviceRoute.UNSUPPORTED))

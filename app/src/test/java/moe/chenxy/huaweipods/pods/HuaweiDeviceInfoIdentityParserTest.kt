@@ -6,6 +6,17 @@ import org.junit.Test
 
 class HuaweiDeviceInfoIdentityParserTest {
     @Test
+    fun `legacy one byte code requires the original Pro product and prefix`() {
+        // Rebuilt from model and color TLVs only; all fixtures have valid CRCs.
+        val silver = "5A002400010702013C0A0F42544654303030332D3030303033430F08425446543030303319010073AB".hexBytes()
+        val wrongPrefix = "5A002400010702013C0A0F42544654303030342D3030303033430F0842544654303030341901002B06".hexBytes()
+        val truncatedModern = "5A00240001070201490A0F42544654303031332D3030303134390F084254465430303133190100A599".hexBytes()
+        assertEquals(HuaweiDeviceInfoIdentity("00003C", "00"), HuaweiDeviceInfoIdentityParser.parse(silver))
+        assertNull(HuaweiDeviceInfoIdentityParser.parse(wrongPrefix))
+        assertNull(HuaweiDeviceInfoIdentityParser.parse(truncatedModern))
+    }
+
+    @Test
     fun `extracts identities from verified real DeviceInfo frames`() {
         val captures = mapOf(
             "5A0076000107020201410309484C31524845494E4D07204861726D6F6E794F5320352E302E302E32303828463030314830303343303129091058564C424232333431323130303439370A0F42544654303031332D3030303134310F0842544654303031331810424231393130323333594130303339361901011B8F" to

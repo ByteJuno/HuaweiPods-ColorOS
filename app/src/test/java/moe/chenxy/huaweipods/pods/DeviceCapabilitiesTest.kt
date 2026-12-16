@@ -17,6 +17,8 @@ class DeviceCapabilitiesTest {
             "HUAWEI FreeBuds SE 4 ANC" to HuaweiDeviceRoute.HUAWEI_FREEBUDS_SE4_ANC,
             "HUAWEI FreeBuds 6i" to HuaweiDeviceRoute.HUAWEI_FREEBUDS6I,
             "HUAWEI FreeBuds 6" to HuaweiDeviceRoute.HUAWEI_FREEBUDS6,
+            "HUAWEI FreeBuds Pro" to HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO,
+            "FreeBuds Pro" to HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO,
             "FreeBuds Pro 3" to HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3,
             "HUAWEI FreeBuds Pro 4" to HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO4,
             "FreeBuds Pro 5" to HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5,
@@ -39,6 +41,9 @@ class DeviceCapabilitiesTest {
     @Test
     fun `near matches and unrelated bluetooth devices remain unsupported`() {
         listOf(
+            "HUAWEI FreeBuds Pro 2",
+            "FreeBuds Pro+ 2",
+            "FreeBuds Pro Max",
             "HUAWEI FreeBuds Pro 5i",
             "HUAWEI FreeClip 2 Pro",
             "HUAWEI Eyewear 2 Pro",
@@ -193,6 +198,7 @@ class DeviceCapabilitiesTest {
             HuaweiDeviceRoute.HUAWEI_FREEBUDS_SE4_ANC to "HUAWEI_FREEBUDS_SE4_ANC",
             HuaweiDeviceRoute.HUAWEI_FREEBUDS6 to "HUAWEI_FREEBUDS6",
             HuaweiDeviceRoute.HUAWEI_FREEBUDS6I to "HUAWEI_FREEBUDS6I",
+            HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO to "HUAWEI_FREEBUDS_PRO",
             HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3 to "HUAWEI_FREEBUDS_PRO3",
             HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO4 to "HUAWEI_FREEBUDS_PRO4",
             HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5 to "HUAWEI_FREEBUDS_PRO5",

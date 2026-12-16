@@ -7,6 +7,31 @@ import org.junit.Test
 
 class HuaweiRfcommResponseParserTest {
     @Test
+    fun `original FreeBuds Pro reads three batteries and confirms each main mode`() {
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO
+        val battery = HuaweiRfcommResponseParser.parseBattery(
+            hex("5A0010000108010156020358563603030000008A35"), includeCase = route.hasChargingCase,
+        )
+        assertEquals(88, battery?.left?.battery)
+        assertEquals(86, battery?.right?.battery)
+        assertEquals(54, battery?.case?.battery)
+        val exchanges = listOf(
+            Triple(NoiseControlMode.OFF, "5A0007002B0401020000D22D", "5A0007002B2A010200001531"),
+            Triple(NoiseControlMode.NOISE_CANCELLATION, "5A0007002B04010201FFFFEC", "5A0007002B2A010203015043"),
+            Triple(NoiseControlMode.TRANSPARENCY, "5A0007002B04010202FFAABF", "5A0007002B2A010202025311"),
+        )
+        assertNotNull(HuaweiAncPackets.batteryQuery(route))
+        assertNotNull(HuaweiAncPackets.currentStateQuery(route))
+        exchanges.forEach { (mode, command, response) ->
+            org.junit.Assert.assertArrayEquals(hex(command), HuaweiAncPackets.mode(route, mode))
+            val state = HuaweiRfcommResponseParser.parseAncState(hex(response))
+            assertEquals(mode, state?.let(route::validateAncState)?.mode)
+        }
+        assertNull(HuaweiAncPackets.mode(route, NoiseControlMode.TRANSPARENCY, 4))
+        assertNull(HuaweiAncPackets.mode(route, NoiseControlMode.NOISE_CANCELLATION, 4))
+    }
+
+    @Test
     fun `parses every captured FreeBuds 5 ANC state response`() {
         val states = listOf(
             "5A0007002B2A010200001531" to HuaweiAncState(NoiseControlMode.OFF),
