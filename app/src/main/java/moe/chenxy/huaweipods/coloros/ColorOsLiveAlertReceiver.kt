@@ -514,7 +514,7 @@ class ColorOsLiveAlertReceiver : BroadcastReceiver() {
         val updated = when (action) {
             HuaweiPodsAction.ACTION_PODS_ANC_CHANGED -> {
                 val mode = reportedMode ?: return
-                if (mode == card.noiseMode) return
+                if (!shouldRefreshLiveAlertNoiseMode(card.noiseMode, mode)) return
                 LiveAlertCard(card.address, card.title, card.route, card.battery, mode, card.deviceName)
             }
 

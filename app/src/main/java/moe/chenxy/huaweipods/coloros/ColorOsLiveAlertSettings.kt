@@ -10,6 +10,7 @@ import moe.chenxy.huaweipods.config.AppConfig
 import moe.chenxy.huaweipods.hook.colorOsNoiseControlOptions
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
 import moe.chenxy.huaweipods.pods.NoiseControlMode
+import moe.chenxy.huaweipods.pods.isKnown
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.sendIdentitySharingBroadcast
 
@@ -36,6 +37,11 @@ internal fun colorOsLiveAlertNextNoiseMode(
     if (index < 0) return options.first()
     return options[(index + 1) % options.size]
 }
+
+internal fun shouldRefreshLiveAlertNoiseMode(
+    previousMode: NoiseControlMode?,
+    reportedMode: NoiseControlMode,
+): Boolean = reportedMode.isKnown() && reportedMode != previousMode
 
 /**
  * 确定降噪状态广播在流体云持久化中的目标设备地址。

@@ -27,6 +27,10 @@ internal fun isLiveAlertStateAction(action: String?): Boolean = action in setOf(
     HuaweiPodsAction.ACTION_HUAWEI_LOW_LATENCY_CHANGED,
 )
 
+/** 低时延还要投递给清单中的 LowLatencyStateReceiver；生命周期与降噪只投递给动态接收器。 */
+internal fun shouldRestrictSecondaryBroadcastToRegisteredReceivers(action: String?): Boolean =
+    isHeadsetLifecycleAction(action) || action == HuaweiPodsAction.ACTION_PODS_ANC_CHANGED
+
 /** Use the Bluetooth host's own bounded FGS allowance, never a permanent battery exemption. */
 internal fun Context.sendHeadsetAppBroadcast(intent: Intent) {
     val isLifecycle = isHeadsetLifecycleAction(intent.action)
@@ -62,8 +66,7 @@ internal fun Context.sendHeadsetAppBroadcast(intent: Intent) {
     // UI receivers still receive the state; the manifest receiver must not run twice for
     // actions declared in ColorOsLiveAlertReceiver's manifest intent-filter.
     val secondary = Intent(intent).apply {
-        // 低时延还要投递给清单中的 LowLatencyStateReceiver。
-        if (isLifecycle || intent.action == HuaweiPodsAction.ACTION_PODS_ANC_CHANGED) {
+        if (shouldRestrictSecondaryBroadcastToRegisteredReceivers(intent.action)) {
             addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
         }
     }

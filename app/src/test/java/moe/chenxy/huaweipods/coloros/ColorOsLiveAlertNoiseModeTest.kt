@@ -3,7 +3,9 @@ package moe.chenxy.huaweipods.coloros
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
 import moe.chenxy.huaweipods.pods.NoiseControlMode
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ColorOsLiveAlertNoiseModeTest {
@@ -100,6 +102,34 @@ class ColorOsLiveAlertNoiseModeTest {
         assertEquals(
             NoiseControlMode.NOISE_CANCELLATION,
             colorOsLiveAlertNextNoiseMode(route, null),
+        )
+    }
+
+    @Test
+    fun `refresh requires known noise mode that differs from pre-write card state`() {
+        assertTrue(
+            shouldRefreshLiveAlertNoiseMode(
+                previousMode = NoiseControlMode.OFF,
+                reportedMode = NoiseControlMode.NOISE_CANCELLATION,
+            ),
+        )
+        assertTrue(
+            shouldRefreshLiveAlertNoiseMode(
+                previousMode = null,
+                reportedMode = NoiseControlMode.OFF,
+            ),
+        )
+        assertFalse(
+            shouldRefreshLiveAlertNoiseMode(
+                previousMode = NoiseControlMode.NOISE_CANCELLATION,
+                reportedMode = NoiseControlMode.NOISE_CANCELLATION,
+            ),
+        )
+        assertFalse(
+            shouldRefreshLiveAlertNoiseMode(
+                previousMode = NoiseControlMode.OFF,
+                reportedMode = NoiseControlMode.UNKNOWN,
+            ),
         )
     }
 }

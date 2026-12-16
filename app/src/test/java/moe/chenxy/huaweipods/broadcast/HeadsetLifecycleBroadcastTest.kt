@@ -49,4 +49,21 @@ class HeadsetLifecycleBroadcastTest {
             assertFalse(isLiveAlertStateAction(action))
         }
     }
+
+    @Test fun secondaryBroadcastRestrictsLifecycleAndAncToRegisteredReceiversButKeepsLowLatencyManifestDelivery() {
+        listOf(
+            HuaweiPodsAction.ACTION_PODS_CONNECTED,
+            HuaweiPodsAction.ACTION_PODS_DISCONNECTED,
+            HuaweiPodsAction.ACTION_PODS_CONNECTION_STATE_CHANGED,
+            HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED,
+            HuaweiPodsAction.ACTION_PODS_ANC_CHANGED,
+        ).forEach { action ->
+            assertTrue(shouldRestrictSecondaryBroadcastToRegisteredReceivers(action))
+        }
+        assertFalse(
+            shouldRestrictSecondaryBroadcastToRegisteredReceivers(
+                HuaweiPodsAction.ACTION_HUAWEI_LOW_LATENCY_CHANGED,
+            ),
+        )
+    }
 }
