@@ -62,7 +62,10 @@ internal fun Context.sendHeadsetAppBroadcast(intent: Intent) {
     // UI receivers still receive the state; the manifest receiver must not run twice for
     // actions declared in ColorOsLiveAlertReceiver's manifest intent-filter.
     val secondary = Intent(intent).apply {
-        if (isLifecycle) addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+        // 低时延还要投递给清单中的 LowLatencyStateReceiver。
+        if (isLifecycle || intent.action == HuaweiPodsAction.ACTION_PODS_ANC_CHANGED) {
+            addFlags(Intent.FLAG_RECEIVER_REGISTERED_ONLY)
+        }
     }
     sendIdentitySharingBroadcast(secondary)
 }
