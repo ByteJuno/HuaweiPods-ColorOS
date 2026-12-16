@@ -279,7 +279,7 @@ class HuaweiAncPacketsTest {
     }
 
     @Test
-    fun `FreeBuds 6i packets follow the captured semantic level mapping`() {
+    fun `FreeBuds 6i and 7i send the matching packet for each ANC label`() {
         val expected = mapOf(
             HuaweiAncLevel.ADAPTIVE to "5A0007002B0401020103D17F",
             HuaweiAncLevel.LIGHT to "5A0007002B0401020101F13D",
@@ -287,36 +287,30 @@ class HuaweiAncPacketsTest {
             HuaweiAncLevel.DEEP to "5A0007002B0401020102C15E",
         )
 
-        HuaweiDeviceRoute.HUAWEI_FREEBUDS6I.ancLevelOptions.forEach { option ->
-            assertArrayEquals(
-                hex(expected.getValue(option.level)),
-                HuaweiAncPackets.mode(
-                    HuaweiDeviceRoute.HUAWEI_FREEBUDS6I,
-                    NoiseControlMode.NOISE_CANCELLATION,
-                    option.protocolValue,
-                ),
-            )
-        }
-    }
-
-    @Test
-    fun `Pro 3 and 7i retain four verified ANC packets`() {
-        val expected = mapOf(
-            HuaweiAncLevel.ADAPTIVE to "5A0007002B0401020101F13D",
-            HuaweiAncLevel.LIGHT to "5A0007002B0401020100E11C",
-            HuaweiAncLevel.BALANCED to "5A0007002B0401020102C15E",
-            HuaweiAncLevel.DEEP to "5A0007002B0401020103D17F",
-        )
-        listOf(
-            HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3,
-            HuaweiDeviceRoute.HUAWEI_FREEBUDS7I,
-        ).forEach { route ->
+        listOf(HuaweiDeviceRoute.HUAWEI_FREEBUDS6I, HuaweiDeviceRoute.HUAWEI_FREEBUDS7I).forEach { route ->
             route.ancLevelOptions.forEach { option ->
                 assertArrayEquals(
                     hex(expected.getValue(option.level)),
                     HuaweiAncPackets.mode(route, NoiseControlMode.NOISE_CANCELLATION, option.protocolValue),
                 )
             }
+        }
+    }
+
+    @Test
+    fun `Pro 3 retains four verified ANC packets`() {
+        val expected = mapOf(
+            HuaweiAncLevel.ADAPTIVE to "5A0007002B0401020101F13D",
+            HuaweiAncLevel.LIGHT to "5A0007002B0401020100E11C",
+            HuaweiAncLevel.BALANCED to "5A0007002B0401020102C15E",
+            HuaweiAncLevel.DEEP to "5A0007002B0401020103D17F",
+        )
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3
+        route.ancLevelOptions.forEach { option ->
+            assertArrayEquals(
+                hex(expected.getValue(option.level)),
+                HuaweiAncPackets.mode(route, NoiseControlMode.NOISE_CANCELLATION, option.protocolValue),
+            )
         }
     }
 

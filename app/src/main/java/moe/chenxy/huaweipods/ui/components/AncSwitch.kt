@@ -43,6 +43,7 @@ import moe.chenxy.huaweipods.pods.supportsDiscreteAncLevels
 import moe.chenxy.huaweipods.pods.supportsTransparency
 import moe.chenxy.huaweipods.pods.defaultTransparencySubMode
 import top.yukonga.miuix.kmp.basic.Text
+import top.yukonga.miuix.kmp.preference.SwitchPreference
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 import top.yukonga.miuix.kmp.utils.SinkFeedback
 import top.yukonga.miuix.kmp.utils.pressable
@@ -125,6 +126,16 @@ fun AncSwitch(
             deviceRoute.supportsTransparency
         ) {
             val standardValue = deviceRoute.defaultTransparencySubMode ?: 0xFF
+            if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS7I) {
+                SwitchPreference(
+                    title = stringResource(R.string.transparency_voice),
+                    checked = huaweiAncLevel == 0x01,
+                    onCheckedChange = { enabled ->
+                        onHuaweiAncLevelChange(if (enabled) 0x01 else standardValue)
+                    },
+                )
+                return@Column
+            }
             val standard = standardValue to stringResource(R.string.transparency_standard)
             val voice = 0x01 to stringResource(R.string.transparency_voice)
             val values = if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5) {

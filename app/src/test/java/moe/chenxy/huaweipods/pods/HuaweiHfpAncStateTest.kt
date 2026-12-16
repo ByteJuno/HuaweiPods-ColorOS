@@ -11,6 +11,7 @@ class HuaweiHfpAncStateTest {
     fun `transparency routes cycle through all three modes`() {
         listOf(
             HuaweiDeviceRoute.HUAWEI_FREEBUDS6I,
+            HuaweiDeviceRoute.HUAWEI_FREEBUDS7I,
             HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3,
             HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5,
         ).forEach { route ->
@@ -45,6 +46,19 @@ class HuaweiHfpAncStateTest {
                 offState,
             ),
         )
+    }
+
+    @Test
+    fun `7i transparency can toggle voice enhancement on and back to standard`() {
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS7I
+        val mode = NoiseControlMode.TRANSPARENCY
+        assertEquals(setOf(0x01, 0x02), route.transparencySubModes)
+        assertEquals(0x02, normalizeHuaweiAncSubMode(route, mode, null, offState))
+        val standard = HuaweiAncState(mode, 0x02)
+        val voice = HuaweiAncState(mode, 0x01)
+        assertEquals(0x01, normalizeHuaweiAncSubMode(route, mode, 0x01, standard))
+        assertEquals(0x02, normalizeHuaweiAncSubMode(route, mode, 0x02, voice))
+        assertEquals(0x01, normalizeHuaweiAncSubMode(route, mode, 0xFF, voice))
     }
 
     @Test

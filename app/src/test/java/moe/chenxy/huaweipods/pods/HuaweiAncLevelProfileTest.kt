@@ -122,7 +122,25 @@ class HuaweiAncLevelProfileTest {
     }
 
     @Test
-    fun `Pro 3 and 7i use their captured four-level mapping`() {
+    fun `FreeBuds 7i maps reported levels back to the same labels`() {
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS7I
+        val expected = listOf(
+            HuaweiAncLevel.ADAPTIVE to 0x03,
+            HuaweiAncLevel.LIGHT to 0x01,
+            HuaweiAncLevel.BALANCED to 0x00,
+            HuaweiAncLevel.DEEP to 0x02,
+        )
+        assertEquals(expected, route.ancLevelOptions.map { it.level to it.protocolValue })
+        assertEquals(0x03, route.defaultAncSubMode)
+        expected.forEach { (level, value) ->
+            assertEquals(level, route.ancLevelOptionForProtocolValue(value)?.level)
+            assertEquals(value, route.ancSubModeForMiuiLevel(value))
+            assertEquals(value, route.miuiLevelForAncSubMode(value))
+        }
+    }
+
+    @Test
+    fun `Pro 3 retains its captured four-level mapping`() {
         val expected = listOf(
             HuaweiAncLevelOption(HuaweiAncLevel.ADAPTIVE, protocolValue = 0x01, miuiValue = 0x03),
             HuaweiAncLevelOption(HuaweiAncLevel.LIGHT, protocolValue = 0x00, miuiValue = 0x01),
@@ -130,16 +148,12 @@ class HuaweiAncLevelProfileTest {
             HuaweiAncLevelOption(HuaweiAncLevel.DEEP, protocolValue = 0x03, miuiValue = 0x02),
         )
 
-        listOf(
-            HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3,
-            HuaweiDeviceRoute.HUAWEI_FREEBUDS7I,
-        ).forEach { route ->
-            assertEquals(route.name, expected, route.ancLevelOptions)
-            assertEquals(route.name, 0x01, route.defaultAncSubMode)
-            expected.forEach { option ->
-                assertEquals(option.protocolValue, route.ancSubModeForMiuiLevel(option.miuiValue))
-                assertEquals(option.miuiValue, route.miuiLevelForAncSubMode(option.protocolValue))
-            }
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO3
+        assertEquals(expected, route.ancLevelOptions)
+        assertEquals(0x01, route.defaultAncSubMode)
+        expected.forEach { option ->
+            assertEquals(option.protocolValue, route.ancSubModeForMiuiLevel(option.miuiValue))
+            assertEquals(option.miuiValue, route.miuiLevelForAncSubMode(option.protocolValue))
         }
     }
 

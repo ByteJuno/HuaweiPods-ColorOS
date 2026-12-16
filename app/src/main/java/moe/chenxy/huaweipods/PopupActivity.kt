@@ -43,6 +43,7 @@ import moe.chenxy.huaweipods.platform.SystemHeadsetSettingsIntent
 import moe.chenxy.huaweipods.pods.UNKNOWN_HUAWEI_ANC_SUBMODE
 import moe.chenxy.huaweipods.pods.decodeHuaweiDeviceRouteFromBroadcast
 import moe.chenxy.huaweipods.pods.defaultAncSubMode
+import moe.chenxy.huaweipods.pods.defaultTransparencySubMode
 import moe.chenxy.huaweipods.pods.encodeHuaweiDeviceRouteForBroadcast
 import moe.chenxy.huaweipods.pods.hasChargingCase
 import moe.chenxy.huaweipods.pods.isSupported
@@ -54,6 +55,7 @@ import moe.chenxy.huaweipods.pods.supportsAncSubMode
 import moe.chenxy.huaweipods.pods.supportsDiscreteAncLevels
 import moe.chenxy.huaweipods.pods.supportsLowLatencyControl
 import moe.chenxy.huaweipods.pods.supportsTransparency
+import moe.chenxy.huaweipods.pods.transparencySubModes
 import moe.chenxy.huaweipods.config.ConfigManager
 import moe.chenxy.huaweipods.config.DeviceRoutePrefs
 import moe.chenxy.huaweipods.config.LowLatencyPrefs
@@ -251,7 +253,7 @@ private fun PopupContent(
                                             hasAncLevel.value = true
                                         }
                                     NoiseControlMode.TRANSPARENCY ->
-                                        if (subMode in popupTransparencySubModes(target.route)) {
+                                        if (subMode in target.route.transparencySubModes) {
                                             transparencySubMode.value = subMode
                                         }
                                     NoiseControlMode.UNKNOWN,
@@ -381,7 +383,7 @@ private fun PopupContent(
                         }
                     NoiseControlMode.TRANSPARENCY -> {
                         transparencySubMode.value
-                            .takeIf { it in popupTransparencySubModes(route) }
+                            .takeIf { it in route.transparencySubModes }
                     }
                     NoiseControlMode.UNKNOWN,
                     NoiseControlMode.OFF -> null
@@ -402,7 +404,7 @@ private fun PopupContent(
             route.supportsDiscreteAncLevels && ancMode.value == NoiseControlMode.NOISE_CANCELLATION ->
                 level.takeIf(route::supportsAncSubMode) ?: return
             route.supportsTransparency && ancMode.value == NoiseControlMode.TRANSPARENCY ->
-                level.takeIf { it in popupTransparencySubModes(route) } ?: return
+                level.takeIf { it in route.transparencySubModes } ?: return
             else -> return
         }
         if (ancMode.value == NoiseControlMode.TRANSPARENCY) {
@@ -471,8 +473,8 @@ private fun PopupContent(
                     ancMode = ancMode.value,
                     ancLevel = if (ancMode.value == NoiseControlMode.TRANSPARENCY) {
                         transparencySubMode.value
-                            .takeIf { it in popupTransparencySubModes(deviceRoute) }
-                            ?: popupDefaultTransparencySubMode(deviceRoute)
+                            .takeIf { it in deviceRoute.transparencySubModes }
+                            ?: deviceRoute.defaultTransparencySubMode ?: 0xFF
                     } else {
                         ancLevel.value
                     },
@@ -492,8 +494,8 @@ private fun PopupContent(
                     ancMode = ancMode.value,
                     ancLevel = if (ancMode.value == NoiseControlMode.TRANSPARENCY) {
                         transparencySubMode.value
-                            .takeIf { it in popupTransparencySubModes(deviceRoute) }
-                            ?: popupDefaultTransparencySubMode(deviceRoute)
+                            .takeIf { it in deviceRoute.transparencySubModes }
+                            ?: deviceRoute.defaultTransparencySubMode ?: 0xFF
                     } else {
                         ancLevel.value
                     },
@@ -663,12 +665,6 @@ private fun LandscapePopupBody(
         }
     }
 }
-
-private fun popupTransparencySubModes(route: HuaweiDeviceRoute): Set<Int> =
-    if (route == HuaweiDeviceRoute.HUAWEI_FREEBUDS6I) setOf(0x01, 0x02) else setOf(0x01, 0xFF)
-
-private fun popupDefaultTransparencySubMode(route: HuaweiDeviceRoute): Int =
-    if (route == HuaweiDeviceRoute.HUAWEI_FREEBUDS6I) 0x02 else 0xFF
 
 internal data class PopupDeviceTarget(
     val address: String,
