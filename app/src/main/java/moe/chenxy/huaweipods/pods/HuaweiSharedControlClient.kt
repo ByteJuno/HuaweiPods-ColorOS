@@ -31,6 +31,7 @@ internal object HuaweiSharedControlClient {
         name: String = "",
         gains: List<Int> = emptyList(),
         enabled: Boolean = false,
+        spatialMode: FreeClip2SpatialAudioMode? = null,
         complete: (ByteArray?) -> Unit,
     ) {
         val appContext = context.applicationContext ?: context
@@ -59,6 +60,7 @@ internal object HuaweiSharedControlClient {
                 putExtra("name", name)
                 putExtra("gains", gains.toIntArray())
                 putExtra("enabled", enabled)
+                spatialMode?.let { putExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE, it.extraValue) }
                 addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             })
         }.isSuccess

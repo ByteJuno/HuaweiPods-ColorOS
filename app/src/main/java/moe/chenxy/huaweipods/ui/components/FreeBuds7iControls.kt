@@ -3,8 +3,13 @@ package moe.chenxy.huaweipods.ui.components
 import android.annotation.SuppressLint
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothManager
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.SharedPreferences
+import android.net.Uri
+import android.provider.Settings
 import android.widget.Toast
 import androidx.annotation.StringRes
 import androidx.compose.foundation.clickable
@@ -34,6 +39,7 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.unit.dp
 import moe.chenxy.huaweipods.R
+import moe.chenxy.huaweipods.broadcast.HuaweiPodsBroadcastTrustPolicy
 import moe.chenxy.huaweipods.config.ConfigManager
 import moe.chenxy.huaweipods.pods.FreeBuds5SoundEffect
 import moe.chenxy.huaweipods.pods.FreeBuds7iBooleanFeature
@@ -47,8 +53,12 @@ import moe.chenxy.huaweipods.pods.HuaweiEqualizerPreset
 import moe.chenxy.huaweipods.pods.HuaweiEqualizerPresetPolicy
 import moe.chenxy.huaweipods.pods.HuaweiEqualizerState
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
+import moe.chenxy.huaweipods.pods.decodeHuaweiDeviceRouteFromBroadcast
+import moe.chenxy.huaweipods.pods.encodeHuaweiDeviceRouteForBroadcast
 import moe.chenxy.huaweipods.pods.mergeFreeBuds7iSettingsState
 import moe.chenxy.huaweipods.ui.dialogs.responsiveOverlayDialogModifier
+import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
+import moe.chenxy.huaweipods.utils.miuiStrongToast.data.sendIdentitySharingBroadcast
 import top.yukonga.miuix.kmp.basic.Checkbox
 import top.yukonga.miuix.kmp.basic.Text
 import top.yukonga.miuix.kmp.basic.TextButton
@@ -138,6 +148,24 @@ fun FreeBuds7iControls(address: String) {
                 }
             },
         )
+
+        val smartAudio = HuaweiPodsBroadcastTrustPolicy.PACKAGE_SMART_AUDIO
+        if (remember(context) { context.packageManager.getLaunchIntentForPackage(smartAudio) != null }) {
+            ArrowPreference(
+                title = stringResource(R.string.freebuds7i_smart_audio_background),
+                summary = stringResource(R.string.freebuds7i_smart_audio_background_summary),
+                onClick = {
+                    runCatching {
+                        context.startActivity(
+                            Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.fromParts("package", smartAudio, null))
+                                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                        )
+                    }.onFailure {
+                        Toast.makeText(context, R.string.freebuds7i_settings_unavailable, Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
+        }
 
         FreeBuds7iSectionTitle(R.string.freebuds7i_sound_and_connection)
         FreeBuds7iChoicePreference(
@@ -758,10 +786,44 @@ private fun FreeBuds7iReadbackEffect(
     DisposableEffect(address, context) {
         val device = context.freeBuds7iDevice(address) ?: return@DisposableEffect onDispose { }
         var disposed = false
+        // The Bluetooth host serializes spatial reads/writes for both UI entry points.
+        val receiver = object : BroadcastReceiver() {
+            override fun onReceive(context: Context, intent: Intent) {
+                if (disposed || intent.action != HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED ||
+                    !HuaweiPodsBroadcastTrustPolicy.isTrustedBluetoothStateSender(sentFromPackage) ||
+                    !address.equals(intent.getStringExtra("address"), ignoreCase = true) ||
+                    decodeHuaweiDeviceRouteFromBroadcast(intent.getStringExtra(HuaweiPodsAction.EXTRA_DEVICE_ROUTE)) !=
+                    HuaweiDeviceRoute.HUAWEI_FREEBUDS7I
+                ) return
+                val mode = FreeClip2SpatialAudioMode.fromExtraValue(
+                    intent.getStringExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE),
+                ) ?: return
+                currentOnReadback(FreeBuds7iSettingsState(spatialAudioMode = mode))
+            }
+        }
+        val registered = runCatching {
+            context.registerReceiver(
+                receiver, IntentFilter(HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED), Context.RECEIVER_EXPORTED,
+            )
+        }.isSuccess
+        if (registered) runCatching {
+            context.sendIdentitySharingBroadcast(Intent(HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_REFRESH).apply {
+                setPackage(HuaweiPodsBroadcastTrustPolicy.PACKAGE_BLUETOOTH)
+                putExtra("address", address)
+                putExtra(
+                    HuaweiPodsAction.EXTRA_DEVICE_ROUTE,
+                    encodeHuaweiDeviceRouteForBroadcast(HuaweiDeviceRoute.HUAWEI_FREEBUDS7I),
+                )
+                addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
+            })
+        }
         HuaweiFreeBuds7iController.requestSettingsState(context, device) { update ->
             if (!disposed) currentOnReadback(update)
         }
-        onDispose { disposed = true }
+        onDispose {
+            disposed = true
+            if (registered) context.unregisterReceiver(receiver)
+        }
     }
 }
 

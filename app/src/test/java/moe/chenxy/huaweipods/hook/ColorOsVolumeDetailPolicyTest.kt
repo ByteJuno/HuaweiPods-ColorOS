@@ -10,6 +10,40 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ColorOsVolumeDetailPolicyTest {
+    // 17.99.02.1020 has refreshSupportType but no refreshWearState.
+    private class Controller17 {
+        fun refreshSupportType() = Unit
+        fun getNoiseReductionMode(address: String) = address.length
+        fun setSpatialAudioType(device: Any, code: Int) = Unit
+    }
+
+    @Test
+    fun `missing wear hook does not prevent installing support and mode hooks`() {
+        val installed = mutableListOf<String>()
+        fun install(name: String, vararg types: Class<*>) =
+            installVolumeDetailMethod(Controller17::class.java, name, *types) { installed += it.name }
+        assertTrue(install("refreshWearState").exceptionOrNull() is NoSuchMethodException)
+        install("refreshSupportType")
+        install("getNoiseReductionMode", String::class.java)
+        install("setSpatialAudioType", Any::class.java, Int::class.javaPrimitiveType!!)
+        assertEquals(listOf("refreshSupportType", "getNoiseReductionMode", "setSpatialAudioType"), installed)
+    }
+
+    @Test
+    fun `7i supports survive reopening and repair missing Melody entries without forcing other models`() {
+        val expected = colorOsVolumeSupportMap(HuaweiDeviceRoute.HUAWEI_FREEBUDS7I)
+        val support = LinkedHashMap(expected)
+        assertFalse(restoreVolumeSupport(support, expected))
+        support.remove("noise")
+        support.remove("spatial")
+        assertTrue(restoreVolumeSupport(support, expected))
+        assertEquals(listOf(1, 5, 2), support["noise"])
+        assertEquals(listOf(0, 1, 2), support["spatial"])
+        assertFalse(restoreVolumeSupport(support, expected))
+        restoreVolumeSupport(support, colorOsVolumeSupportMap(HuaweiDeviceRoute.HUAWEI_FREECLIP2))
+        assertEquals(setOf("spatial"), support.keys)
+    }
+
     @Test
     fun `support codes match verified model capabilities`() {
         assertEquals(

@@ -92,6 +92,8 @@ object HuaweiHfpController {
     private var lastEqualizerStateRequestAt = 0L
     private var lastFreeClip2AudioStateRequestAt = 0L
     private var lastSpatialRequestAt = 0L
+    private var spatial7iRevision = 0L
+    private var spatial7iPendingUntil = 0L
     private var lastDeviceInfoRequestAt = 0L
     private var batteryRequestInFlight = false
     private var ancRequestInFlight = false
@@ -218,6 +220,7 @@ object HuaweiHfpController {
         currentInEar = null
         currentAnc = HuaweiAncState(NoiseControlMode.UNKNOWN)
         currentSpatialMode = null
+        spatial7iPendingUntil = 0L
         lastSpatialRequestAt = 0L
         currentDeviceInfoIdentity = null
         connectedBroadcastSent = false
@@ -424,6 +427,7 @@ object HuaweiHfpController {
                         currentContext, currentDevice, route, receivedIntent,
                         writeLowLatency = { enabled, complete -> setLowLatency(enabled, complete) },
                         writeLowLatencyVerified = ::setFreeClip2LowLatencyVerified,
+                        write7iSpatial = ::setFreeBuds7iSpatial,
                     ) { isCurrentSession(generation, address, route) }
                 }
                 HuaweiPodsAction.ACTION_HUAWEI_WEAR_DETECTION_SET -> {
@@ -564,6 +568,7 @@ object HuaweiHfpController {
             currentTransparencySubMode = 0xFF
             lastDispatchedAncLevel = null
             currentSpatialMode = null
+            spatial7iPendingUntil = 0L
             connectedBroadcastSent = false
             lastBatteryRequestAt = 0L
             lastAncRequestAt = 0L
@@ -832,10 +837,45 @@ object HuaweiHfpController {
             HuaweiDeviceRoute.HUAWEI_FREEBUDS7 ->
                 HuaweiFreeBuds7Controller.setSpatial(ctx, target, mode, onSetComplete)
             HuaweiDeviceRoute.HUAWEI_FREEBUDS7I ->
-                HuaweiFreeBuds7iController.setSpatialAudioMode(ctx, target, mode, onSetComplete)
+                setFreeBuds7iSpatial(mode, SystemClock.elapsedRealtime() + 8_000L) { }
             HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5 ->
                 HuaweiFreeBudsPro5Controller.setSpatialAudioMode(ctx, target, mode, onSetComplete)
             else -> Unit
+        }
+    }
+
+    private fun setFreeBuds7iSpatial(
+        mode: FreeClip2SpatialAudioMode,
+        deadline: Long,
+        complete: (FreeClip2SpatialAudioMode?) -> Unit,
+    ) {
+        val route = HuaweiDeviceRoute.HUAWEI_FREEBUDS7I
+        val ctx = context ?: return complete(null)
+        val target = device ?: return complete(null)
+        val address = target.address
+        val generation = sessionGeneration
+        val revision = synchronized(sessionStateLock) {
+            val now = SystemClock.elapsedRealtime()
+            // The tile cycles from confirmed state. Repeated taps during a pending write
+            // must not enqueue the same write again or invalidate its confirmation.
+            if (!isCurrentSession(generation, address, route) || now >= deadline || now < spatial7iPendingUntil) {
+                return complete(null)
+            }
+            spatial7iPendingUntil = deadline
+            ++spatial7iRevision
+        }
+        fun current() = isCurrentSession(generation, address, route) && revision == spatial7iRevision
+        HuaweiFreeBuds7iController.writeSpatialInHost(
+            ctx, target, mode,
+            stillCurrent = { synchronized(sessionStateLock) { current() && SystemClock.elapsedRealtime() < deadline } },
+        ) { actual ->
+            synchronized(sessionStateLock) {
+                if (!current()) return@writeSpatialInHost complete(null)
+                spatial7iPendingUntil = 0L
+                if (actual != null) sendHuaweiSpatialState(actual)
+                if (actual != mode) Log.w(TAG, "FreeBuds 7i spatial requested=$mode readback=$actual")
+                complete(actual)
+            }
         }
     }
 
@@ -850,13 +890,19 @@ object HuaweiHfpController {
             return
         }
         val now = SystemClock.elapsedRealtime()
+        val revision = synchronized(sessionStateLock) {
+            if (route == HuaweiDeviceRoute.HUAWEI_FREEBUDS7I && now < spatial7iPendingUntil) return
+            spatial7iRevision
+        }
         if (!force && now - lastSpatialRequestAt < SPATIAL_REFRESH_MIN_INTERVAL_MS) return
         lastSpatialRequestAt = now
         val generation = sessionGeneration
         val address = target.address
         val onResult: (FreeClip2SpatialAudioMode?) -> Unit = { mode ->
-            if (mode != null && isCurrentSession(generation, address, route)) {
-                sendHuaweiSpatialState(mode)
+            synchronized(sessionStateLock) {
+                if (mode != null && isCurrentSession(generation, address, route) &&
+                    (route != HuaweiDeviceRoute.HUAWEI_FREEBUDS7I || revision == spatial7iRevision)
+                ) sendHuaweiSpatialState(mode)
             }
         }
         when (route) {
@@ -1066,18 +1112,27 @@ object HuaweiHfpController {
             intent.getStringExtra(HuaweiPodsAction.EXTRA_FREECLIP2_BRIDGE_ADDRESS),
         ) ?: return
         val activeDevice = device ?: return
-        if (sessionRoute != HuaweiDeviceRoute.HUAWEI_FREECLIP2 ||
-            !address.equals(activeDevice.address, ignoreCase = true)
-        ) {
-            Log.d(TAG, "Smart Audio FreeClip 2 state ignored for inactive device")
-            return
-        }
+        if (!address.equals(activeDevice.address, ignoreCase = true)) return
         val mode = intent.takeIf {
             it.hasExtra(HuaweiPodsAction.EXTRA_FREECLIP2_BRIDGE_OFFICIAL_MODE)
         }?.let {
             SmartAudioFreeClip2BridgePolicy.modeFromOfficial(
                 it.getIntExtra(HuaweiPodsAction.EXTRA_FREECLIP2_BRIDGE_OFFICIAL_MODE, -1),
             )
+        }
+        // Smart Audio's existing observer also reports the verified 7i mode values.
+        // Do not run FreeClip 2 EQ/scene handling or treat a widget update as a write ACK.
+        synchronized(sessionStateLock) {
+            if (sessionRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS7I) {
+                if (mode != null && address.equals(device?.address, ignoreCase = true) &&
+                    SystemClock.elapsedRealtime() >= spatial7iPendingUntil
+                ) {
+                    spatial7iRevision++
+                    sendHuaweiSpatialState(mode)
+                }
+                return
+            }
+            if (sessionRoute != HuaweiDeviceRoute.HUAWEI_FREECLIP2) return
         }
         val effect = intent.takeIf {
             it.hasExtra(HuaweiPodsAction.EXTRA_FREECLIP2_BRIDGE_OFFICIAL_EFFECT)
@@ -1535,6 +1590,7 @@ object HuaweiHfpController {
             currentTransparencySubMode = defaultTransparencySubMode(route)
             lastDispatchedAncLevel = null
             currentSpatialMode = null
+            spatial7iPendingUntil = 0L
             connectedBroadcastSent = false
             lastBatteryRequestAt = 0L
             lastAncRequestAt = 0L

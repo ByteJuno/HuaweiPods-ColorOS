@@ -22,6 +22,7 @@ internal object HuaweiSharedControlHost {
         writeLowLatency: (Boolean, (Boolean) -> Unit) -> Unit,
         writeLowLatencyVerified: (Boolean, () -> Boolean, (FreeClip2LowLatencyResult) -> Unit) -> Unit =
             { _, _, complete -> complete(FreeClip2LowLatencyResult(null, false)) },
+        write7iSpatial: (FreeClip2SpatialAudioMode, Long, (FreeClip2SpatialAudioMode?) -> Unit) -> Unit,
         stillCurrent: () -> Boolean,
     ) {
         val nonce = intent.getStringExtra("nonce")
@@ -46,6 +47,18 @@ internal object HuaweiSharedControlHost {
         val deadline = intent.getLongExtra("deadline_elapsed", -1L)
         val now = SystemClock.elapsedRealtime()
         val validDeadline = deadline > now && deadline - now <= 8_000L
+        if (operation == HuaweiSharedControlPolicy.FREEBUDS7I_SPATIAL_SET) {
+            val mode = FreeClip2SpatialAudioMode.fromExtraValue(
+                intent.getStringExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE),
+            )
+            if (route != HuaweiDeviceRoute.HUAWEI_FREEBUDS7I || mode == null || !validDeadline || !stillCurrent()) {
+                return reply(null)
+            }
+            write7iSpatial(mode, deadline) { actual ->
+                reply(actual?.let { byteArrayOf(it.protocolValue.toByte()) })
+            }
+            return
+        }
         if (dispatchLowLatency(
                 operation = operation,
                 route = route,

@@ -253,15 +253,28 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
             }
         }
 
-        val refreshActive = controllerClass.getDeclaredMethod("refreshActiveDevice")
-            .apply { isAccessible = true }
-        hookBefore(refreshActive) {
-            if (stopped) return@hookBefore
-            val controller = instance ?: return@hookBefore
+        val activeDeviceClass = findClass(ACTIVE_DEVICE_CLASS)
+        val intType = Int::class.javaPrimitiveType!!
+        // ColorOS 17 variants do not all have refreshWearState. A missing method must
+        // not abort installation of the independent mode readers and writers below.
+        fun before(name: String, vararg types: Class<*>, block: HookParam.() -> Unit) {
+            installVolumeDetailMethod(controllerClass, name, *types) { hookBefore(it, block) }
+                .onFailure { error ->
+                    if (error is NoSuchMethodException && name in setOf("refreshWearState", "refreshSupportType")) {
+                        Log.i(TAG, "Optional EarphoneController.$name unavailable")
+                    } else {
+                        Log.w(TAG, "Unable to hook EarphoneController.$name", error)
+                    }
+                }
+        }
+
+        before("refreshActiveDevice") {
+            if (stopped) return@before
+            val controller = instance ?: return@before
             trackController(controller)
             val ctx = controllerContext(controller) ?: appContext
             if (ctx != null) ensureAttached(ctx)
-            val resolved = resolveActiveMediaHuaweiDevice(ctx) ?: return@hookBefore
+            val resolved = resolveActiveMediaHuaweiDevice(ctx) ?: return@before
             syncHuaweiControllerState(
                 controller = controller,
                 resolved = resolved,
@@ -271,42 +284,40 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
             result = null
         }
 
-        val refreshWear = controllerClass.getDeclaredMethod("refreshWearState")
-            .apply { isAccessible = true }
-        hookBefore(refreshWear) {
-            if (stopped) return@hookBefore
-            val controller = instance ?: return@hookBefore
+        // 17.99.02.1020 calls this immediately after refreshActiveDevice. Melody's getType
+        // removes the support key *before* looking it up, even if it has no row for this headset.
+        before("refreshSupportType") {
+            if (stopped) return@before
+            val controller = instance ?: return@before
+            val target = resolveManagedHuaweiFromActiveDevice(getActiveDevice(controller)) ?: return@before
+            syncHuaweiControllerState(controller, target, ColorOsVolumeDetailDelta(wearChanged = true))
+            result = null
+        }
+
+        before("refreshWearState") {
+            if (stopped) return@before
+            val controller = instance ?: return@before
             trackController(controller)
             val active = getActiveDevice(controller)
-            if (!isManagedHuaweiActiveDevice(active)) return@hookBefore
-            val address = activeAddress(active) ?: return@hookBefore
+            if (!isManagedHuaweiActiveDevice(active)) return@before
+            val address = activeAddress(active) ?: return@before
             setEarStateMask(controller, store.get(address)?.earStateMask() ?: 3)
             result = null
         }
 
-        val activeDeviceClass = findClass(ACTIVE_DEVICE_CLASS)
-        val observeWear = controllerClass.getDeclaredMethod(
-            "observeWearState",
-            activeDeviceClass,
-            Int::class.javaPrimitiveType!!,
-        ).apply { isAccessible = true }
-        hookBefore(observeWear) {
-            if (stopped) return@hookBefore
+        before("observeWearState", activeDeviceClass, intType) {
+            if (stopped) return@before
             if (isManagedHuaweiActiveDevice(args.getOrNull(0))) {
                 result = null
             }
         }
 
-        val getNoise = controllerClass.getDeclaredMethod(
-            "getNoiseReductionMode",
-            String::class.java,
-        ).apply { isAccessible = true }
-        hookBefore(getNoise) {
-            if (stopped) return@hookBefore
-            val controller = instance ?: return@hookBefore
+        before("getNoiseReductionMode", String::class.java) {
+            if (stopped) return@before
+            val controller = instance ?: return@before
             trackController(controller)
-            val address = args.getOrNull(0) as? String ?: return@hookBefore
-            val target = resolveManagedHuaweiByAddress(address, controller) ?: return@hookBefore
+            val address = args.getOrNull(0) as? String ?: return@before
+            val target = resolveManagedHuaweiByAddress(address, controller) ?: return@before
             syncActiveDeviceSupportKey(
                 controller = controller,
                 address = target.address,
@@ -316,16 +327,12 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
             result = noiseModeToColorOsCode(store.get(target.address)?.ancMode)
         }
 
-        val getSpatial = controllerClass.getDeclaredMethod(
-            "getSpatialAudioType",
-            String::class.java,
-        ).apply { isAccessible = true }
-        hookBefore(getSpatial) {
-            if (stopped) return@hookBefore
-            val controller = instance ?: return@hookBefore
+        before("getSpatialAudioType", String::class.java) {
+            if (stopped) return@before
+            val controller = instance ?: return@before
             trackController(controller)
-            val address = args.getOrNull(0) as? String ?: return@hookBefore
-            val target = resolveManagedHuaweiByAddress(address, controller) ?: return@hookBefore
+            val address = args.getOrNull(0) as? String ?: return@before
+            val target = resolveManagedHuaweiByAddress(address, controller) ?: return@before
             syncActiveDeviceSupportKey(
                 controller = controller,
                 address = target.address,
@@ -335,21 +342,16 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
             result = spatialModeToColorOsCode(store.get(target.address)?.spatialMode)
         }
 
-        val setNoise = controllerClass.getDeclaredMethod(
-            "setNoiseReductionMode",
-            activeDeviceClass,
-            Int::class.javaPrimitiveType!!,
-        ).apply { isAccessible = true }
-        hookBefore(setNoise) {
-            if (stopped) return@hookBefore
-            val controller = instance ?: return@hookBefore
+        before("setNoiseReductionMode", activeDeviceClass, intType) {
+            if (stopped) return@before
+            val controller = instance ?: return@before
             trackController(controller)
-            val active = args.getOrNull(0) ?: return@hookBefore
-            val target = resolveManagedHuaweiFromActiveDevice(active) ?: return@hookBefore
-            val code = args.getOrNull(1) as? Int ?: return@hookBefore
+            val active = args.getOrNull(0) ?: return@before
+            val target = resolveManagedHuaweiFromActiveDevice(active) ?: return@before
+            val code = args.getOrNull(1) as? Int ?: return@before
             val mode = colorOsCodeToNoiseMode(code) ?: run {
                 result = null
-                return@hookBefore
+                return@before
             }
             val nowMs = SystemClock.elapsedRealtime()
             store.recordOptimisticAncWrite(
@@ -376,32 +378,30 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
             result = null
         }
 
-        val setSpatial = controllerClass.getDeclaredMethod(
-            "setSpatialAudioType",
-            activeDeviceClass,
-            Int::class.javaPrimitiveType!!,
-        ).apply { isAccessible = true }
-        hookBefore(setSpatial) {
-            if (stopped) return@hookBefore
-            val controller = instance ?: return@hookBefore
+        before("setSpatialAudioType", activeDeviceClass, intType) {
+            if (stopped) return@before
+            val controller = instance ?: return@before
             trackController(controller)
-            val active = args.getOrNull(0) ?: return@hookBefore
-            val target = resolveManagedHuaweiFromActiveDevice(active) ?: return@hookBefore
-            val code = args.getOrNull(1) as? Int ?: return@hookBefore
+            val active = args.getOrNull(0) ?: return@before
+            val target = resolveManagedHuaweiFromActiveDevice(active) ?: return@before
+            val code = args.getOrNull(1) as? Int ?: return@before
             val mode = colorOsCodeToSpatialMode(code) ?: run {
                 result = null
-                return@hookBefore
+                return@before
             }
-            val nowMs = SystemClock.elapsedRealtime()
-            store.recordOptimisticSpatialWrite(
-                address = target.address,
-                displayName = target.displayName,
-                route = target.route,
-                mode = mode,
-                nowMs = nowMs,
-            )
-            postOnControllerHandler(controller) {
-                notifyCallbacks(controller, spatialChanged = true)
+            // 7i reports its actual mode after the write. A lost broadcast or a failed
+            // transaction must never leave a speculative selection in the tile store.
+            if (target.route != HuaweiDeviceRoute.HUAWEI_FREEBUDS7I) {
+                store.recordOptimisticSpatialWrite(
+                    address = target.address,
+                    displayName = target.displayName,
+                    route = target.route,
+                    mode = mode,
+                    nowMs = SystemClock.elapsedRealtime(),
+                )
+                postOnControllerHandler(controller) {
+                    notifyCallbacks(controller, spatialChanged = true)
+                }
             }
             val ctx = controllerContext(controller) ?: appContext
             if (ctx != null) {
@@ -575,9 +575,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         val existingSupport = runCatching {
             currentActive.method("getSupportType").invoke(currentActive) as? MutableMap<String, List<Int>>
         }.getOrNull()
-        if (existingSupport != null && existingSupport != newSupportMap) {
-            existingSupport.clear()
-            existingSupport.putAll(newSupportMap)
+        if (existingSupport != null && restoreVolumeSupport(existingSupport, newSupportMap)) {
             activeChanged = true
         }
         if (delta.wearChanged || activeChanged) {
@@ -606,7 +604,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
             currentActive.method("getSupportType").invoke(currentActive) as? MutableMap<String, List<Int>>
         }.getOrNull() ?: return
         if (codes.size > 1) {
-            supportMap[key] = codes
+            if (supportMap[key] != codes) supportMap[key] = codes
         } else {
             supportMap.remove(key)
         }
@@ -900,4 +898,13 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         val displayName: String,
         val route: HuaweiDeviceRoute,
     )
+}
+
+internal fun installVolumeDetailMethod(
+    controllerClass: Class<*>,
+    name: String,
+    vararg types: Class<*>,
+    install: (Method) -> Unit,
+): Result<Unit> = runCatching {
+    install(controllerClass.getDeclaredMethod(name, *types).apply { isAccessible = true })
 }

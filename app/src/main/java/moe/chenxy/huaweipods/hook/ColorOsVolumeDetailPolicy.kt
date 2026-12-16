@@ -43,6 +43,21 @@ internal fun colorOsVolumeSupportMap(route: HuaweiDeviceRoute): LinkedHashMap<St
         if (spatialCodes.size > 1) put(COLOR_OS_SUPPORT_KEY_SPATIAL, spatialCodes)
     }
 
+/** Repair the two managed keys in place: never expose a temporarily empty map to isAvailable(). */
+internal fun restoreVolumeSupport(
+    current: MutableMap<String, List<Int>>,
+    expected: Map<String, List<Int>>,
+): Boolean {
+    var changed = false
+    for (key in listOf(COLOR_OS_SUPPORT_KEY_NOISE, COLOR_OS_SUPPORT_KEY_SPATIAL)) {
+        val codes = expected[key]
+        if (current[key] == codes) continue
+        if (codes == null) current.remove(key) else current[key] = codes
+        changed = true
+    }
+    return changed
+}
+
 internal fun noiseModeToColorOsCode(mode: NoiseControlMode?): Int = when (mode) {
     NoiseControlMode.NOISE_CANCELLATION -> COLOR_OS_NOISE_ANC
     NoiseControlMode.TRANSPARENCY -> COLOR_OS_NOISE_TRANSPARENCY
