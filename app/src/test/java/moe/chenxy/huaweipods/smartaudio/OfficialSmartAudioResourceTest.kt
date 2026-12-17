@@ -174,6 +174,55 @@ class OfficialSmartAudioResourceTest {
     }
 
     @Test
+    fun `original Pro official catalog exposes all four colors`() {
+        val options = OfficialSmartAudioResource.listOptions(
+            configBytes = """
+                {
+                  "modelId":"00003C",
+                  "defaultSubModelId":"01",
+                  "resourceMap":{
+                    "00":{
+                      "resourceIndex":0,
+                      "resourceKey":"00",
+                      "resourceDesc":"银色产品资源",
+                      "resourceRemark":"00003C_00.zip",
+                      "resourceFileSizeKb":8565
+                    },
+                    "01":{
+                      "resourceIndex":1,
+                      "resourceKey":"01",
+                      "resourceDesc":"白色产品资源",
+                      "resourceRemark":"00003C_01.zip",
+                      "resourceFileSizeKb":7405
+                    },
+                    "02":{
+                      "resourceIndex":2,
+                      "resourceKey":"02",
+                      "resourceDesc":"黑色产品资源",
+                      "resourceRemark":"00003C_02.zip",
+                      "resourceFileSizeKb":8651
+                    },
+                    "0F":{
+                      "resourceIndex":3,
+                      "resourceKey":"0F",
+                      "resourceDesc":"熊猫色产品资源",
+                      "resourceRemark":"00003C_0F.zip",
+                      "resourceFileSizeKb":8742
+                    }
+                  }
+                }
+            """.trimIndent().toByteArray(),
+            expectedModelId = "00003C",
+        )
+
+        assertEquals(listOf("00", "01", "02", "0F"), options.map { it.subModelId })
+        assertEquals(
+            listOf("银色产品资源", "白色产品资源", "黑色产品资源", "熊猫色产品资源"),
+            options.map { it.resourceDesc },
+        )
+    }
+
+    @Test
     fun `accepts current FreeBuds Pro 5 CDN size drift`() {
         val currentResources = listOf(
             18_459_440L to 18_073,

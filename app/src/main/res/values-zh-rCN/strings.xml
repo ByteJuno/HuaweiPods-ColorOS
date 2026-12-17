@@ -91,6 +91,10 @@
     <string name="official_image_select_color_hint">以下名称来自华为官方资源配置，请选择与设备一致的配色。</string>
     <string name="official_image_legacy_confirmation_hint">FreeBuds 3 使用旧版协议，无法可靠读取机身配色。请确认一次与你设备一致的官方配色，之后会自动使用。</string>
     <string name="official_image_current_suffix"> （当前）</string>
+    <string name="original_pro_color_frost_silver">冰霜银</string>
+    <string name="original_pro_color_ceramic_white">陶瓷白</string>
+    <string name="original_pro_color_carbon_black">碳晶黑</string>
+    <string name="original_pro_color_ink_rhyme_white">墨韵白</string>
     <string name="official_image_request_started">已开始获取，完成后会自动替换默认图</string>
     <string name="official_image_request_failed">暂时无法开始获取，请稍后重试</string>
     <string name="theme_title">主题</string>

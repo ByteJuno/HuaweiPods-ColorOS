@@ -32,6 +32,7 @@ internal object HuaweiSharedControlClient {
         gains: List<Int> = emptyList(),
         enabled: Boolean = false,
         spatialMode: FreeClip2SpatialAudioMode? = null,
+        proValue: Int? = null,
         complete: (ByteArray?) -> Unit,
     ) {
         val appContext = context.applicationContext ?: context
@@ -55,6 +56,7 @@ internal object HuaweiSharedControlClient {
                 putExtra("address", device.address)
                 putExtra(HuaweiPodsAction.EXTRA_DEVICE_ROUTE, encodeHuaweiDeviceRouteForBroadcast(route))
                 putExtra("operation", operation)
+                proValue?.let { putExtra("pro_value", it) }
                 putExtra("deadline_elapsed", deadlineElapsed)
                 putExtra("preset_id", presetId)
                 putExtra("name", name)

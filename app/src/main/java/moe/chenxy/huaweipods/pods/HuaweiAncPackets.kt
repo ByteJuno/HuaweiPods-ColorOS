@@ -70,6 +70,11 @@ internal object HuaweiAncPackets {
             NoiseControlMode.UNKNOWN -> null
         }
         mode == NoiseControlMode.OFF -> modernFreeBudsEnabled[false]
+        // 初代切换主模式使用 FF，只有已经处于该模式时才下发具体档位。
+        route == HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO && subMode == null ->
+            if (mode == NoiseControlMode.TRANSPARENCY) transparencyModes[0xFF] else modernAncLevels[0xFF]
+        route == HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO && mode == NoiseControlMode.TRANSPARENCY &&
+            subMode != 0xFF && subMode !in route.transparencySubModes -> null
         mode == NoiseControlMode.NOISE_CANCELLATION && route.supportsDiscreteAncLevels -> {
             val selected = subMode ?: route.defaultAncSubMode
             when {
@@ -94,8 +99,13 @@ internal object HuaweiAncPackets {
     fun batteryQuery(route: HuaweiDeviceRoute): ByteArray? =
         huaweiBatteryQuery.takeIf { route.supportsRfcommBattery }?.copyOf()
 
-    fun deviceInfoQuery(route: HuaweiDeviceRoute): ByteArray? =
-        huaweiDeviceInfoQuery.takeIf { route.supportsRfcommBattery }?.copyOf()
+    fun deviceInfoQuery(route: HuaweiDeviceRoute): ByteArray? = when {
+        // 初代只请求实测的型号、前缀和配色字段，无需序列号。
+        route == HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO ->
+            packet(0x5A, 0x00, 0x0B, 0x00, 0x01, 0x07, 0x02, 0x00, 0x0A, 0x00, 0x0F, 0x00, 0x19, 0x00, 0x54, 0x99)
+        route.supportsRfcommBattery -> huaweiDeviceInfoQuery.copyOf()
+        else -> null
+    }
 
     /** 用户点选未知设备时的 route-free 身份查询；响应仍必须经过严格 DeviceInfo 解析与白名单映射。 */
     fun routeFreeDeviceInfoQuery(): ByteArray = huaweiDeviceInfoQuery.copyOf()

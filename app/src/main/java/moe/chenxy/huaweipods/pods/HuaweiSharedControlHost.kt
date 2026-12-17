@@ -47,6 +47,25 @@ internal object HuaweiSharedControlHost {
         val deadline = intent.getLongExtra("deadline_elapsed", -1L)
         val now = SystemClock.elapsedRealtime()
         val validDeadline = deadline > now && deadline - now <= 8_000L
+        val pro = ProSetting.resolve(route, operation)
+        if (pro != null) {
+            if (!validDeadline || !stillCurrent()) return reply(null)
+            val write = if (intent.hasExtra("pro_value")) {
+                pro.write(intent.getIntExtra("pro_value", -1)) ?: return reply(null)
+            } else null
+            // Serialize the write and fresh readback with the system battery / ANC connection.
+            HuaweiL2capAncController.requestRawPacketOnce(
+                context, device, route, pro.query(), "original Pro $operation",
+                keepSocket = true,
+                discardBufferedInput = true,
+                writeBeforeQuery = write,
+                shouldWrite = { stillCurrent() && SystemClock.elapsedRealtime() < deadline },
+                responseComplete = { pro.read(it) != null },
+                onComplete = { if (!it) reply(null) },
+                onResponse = { response -> reply(pro.read(response)?.let { byteArrayOf(it.toByte()) }) },
+            )
+            return
+        }
         if (operation == HuaweiSharedControlPolicy.FREEBUDS7I_SPATIAL_SET) {
             val mode = FreeClip2SpatialAudioMode.fromExtraValue(
                 intent.getStringExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE),

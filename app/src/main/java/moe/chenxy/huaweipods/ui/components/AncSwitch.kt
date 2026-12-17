@@ -126,7 +126,9 @@ fun AncSwitch(
             deviceRoute.supportsTransparency
         ) {
             val standardValue = deviceRoute.defaultTransparencySubMode ?: 0xFF
-            if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS7I) {
+            if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS7I ||
+                deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO
+            ) {
                 SwitchPreference(
                     title = stringResource(R.string.transparency_voice),
                     checked = huaweiAncLevel == 0x01,

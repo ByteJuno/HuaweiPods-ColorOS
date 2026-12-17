@@ -279,7 +279,7 @@ internal fun PodImageConfigDialog(
                 ""
             }
             TextButton(
-                text = "${option.resourceDesc} · ${option.subModelId}$currentSuffix",
+                text = "${option.localizedColorName()} · ${option.subModelId}$currentSuffix",
                 onClick = { requestOfficialOption(option) },
                 enabled = !officialBusy,
                 modifier = Modifier.fillMaxWidth().padding(bottom = 4.dp),
@@ -288,6 +288,19 @@ internal fun PodImageConfigDialog(
         }
     }
 }
+
+@Composable
+private fun OfficialSmartAudioResourceOption.localizedColorName(): String =
+    officialColorDisplay(this)?.let { display ->
+        stringResource(
+            when (display) {
+                OfficialColorDisplay.ORIGINAL_PRO_FROST_SILVER -> R.string.original_pro_color_frost_silver
+                OfficialColorDisplay.ORIGINAL_PRO_CERAMIC_WHITE -> R.string.original_pro_color_ceramic_white
+                OfficialColorDisplay.ORIGINAL_PRO_CARBON_BLACK -> R.string.original_pro_color_carbon_black
+                OfficialColorDisplay.ORIGINAL_PRO_INK_RHYME_WHITE -> R.string.original_pro_color_ink_rhyme_white
+            },
+        )
+    } ?: resourceDesc
 
 @Composable
 private fun OfficialImageResourceRow(

@@ -46,7 +46,7 @@ Community-verified on ColorOS 17 with `HUAWEI FreeBuds 7i` (#17/#19/#22) and `HU
 
 ## Supported models
 
-One APK supports the 20 models below. The table lists integrated capabilities only; behavior may vary with earphone firmware and ColorOS component versions.
+One APK supports the 21 models below. The table lists integrated capabilities only; behavior may vary with earphone firmware and ColorOS component versions.
 
 | Model | Status | Main capabilities |
 | --- | --- | --- |
@@ -58,6 +58,7 @@ One APK supports the 20 models below. The table lists integrated capabilities on
 | HUAWEI FreeBuds SE 4 ANC | Extended | Battery, transparency / ANC readback, three ANC levels, wind-noise reduction, 4 sound presets, 10-band EQ, low latency |
 | HUAWEI FreeBuds 6i | Extended | Battery, transparency / ANC, four ANC levels, voice transparency, double / triple-tap, 4 sound presets, 10-band EQ, low latency |
 | HUAWEI FreeBuds 6 | Extended, not tested on ColorOS | Battery, three ANC levels with readback, adaptive volume, drop alerts, wear detection, sound presets, low latency |
+| HUAWEI FreeBuds Pro | First generation, Frost Silver hardware tested; four official color resources | Three battery levels, official colors (Frost Silver / Ceramic White / Carbon Black / Ink Rhyme White), ANC / awareness / off with readback, four ANC levels, voice enhancement, per-ear long press, shared noise cycle, wear detection and dual connection switch |
 | HUAWEI FreeBuds Pro 3 | Extended | Battery, three-mode control with readback, four ANC levels, voice transparency, long-press / pinch / swipe, low latency |
 | HUAWEI FreeBuds Pro 4 | Basic | Battery, ANC on/off |
 | HUAWEI FreeBuds Pro 5 | Extended | Battery, three-mode readback, four ANC levels, transparency modes, gestures, wear detection, head and voice controls, spatial audio, 9 sound presets, 10-band EQ, high-quality audio, low latency, dual-device connection |

@@ -40,12 +40,14 @@ internal object OfficialSmartAudioArchive {
         "find_left.png",
         "left_ear.png",
         "left_ear_icon.png",
+        "ear_connected_left_ear.png",
     )
     private val rightNames = listOf(
         "find_right_icon.png",
         "find_right.png",
         "right_ear.png",
         "right_ear_icon.png",
+        "ear_connected_right_ear.png",
     )
 
     fun extract(archiveFile: File, outputDirectory: File): ExtractedSmartAudioImages {
