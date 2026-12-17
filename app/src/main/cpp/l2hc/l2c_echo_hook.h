@@ -21,6 +21,8 @@ namespace echo {
 
 // 返回挂钩是否安装成功。每个进程调用一次是安全的。
 bool install(const port::StackApi& stack);
+// 在 A2dpCodecs::init 完成后再启动 SDP 伪造，避免在 dlopen 回调内调用蓝牙栈内部 API。
+void start_sdp_forge();
 
 // 来自 Java feature 的运行时开关（默认开）。原子变量。
 void set_enabled(bool enabled);

@@ -65,4 +65,10 @@ class L2hcAutoSelectPolicyTest {
         policy.clearAll()
         assertFalse(policy.isSuppressed(addrB))
     }
+
+    @Test
+    fun `disabled L2HC skips loading native and Java codec hooks`() {
+        assertFalse(shouldLoadL2hcHooks(false))
+        assertTrue(shouldLoadL2hcHooks(true))
+    }
 }

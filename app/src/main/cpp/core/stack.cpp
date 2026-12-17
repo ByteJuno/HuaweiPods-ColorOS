@@ -4,6 +4,7 @@
 #include <dlfcn.h>
 #include <fcntl.h>
 #include <link.h>
+#include <pthread.h>
 #include <stdint.h>
 #include <string.h>
 #include <unistd.h>
@@ -34,7 +35,8 @@ uintptr_t g_image_base;
 int g_resolved_count;
 bool g_stack_installed;
 bool g_encoder_bound;
-bool g_module_enabled = true;
+bool g_module_enabled = false;
+pthread_mutex_t g_install_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 Hook hook;
 Unhook unhook;
@@ -263,9 +265,11 @@ bool observe_init(void* codecs) {
     info("codec_init_begin", 0, 0);
     bool result = initialize_registration(codecs);
     info("codec_init_end", result, 0);
-    if (result) {
+    if (result && is_module_enabled()) {
         for (size_t i = 0; i < codec_count(); ++i) {
-            info("codec_enabled", is_supported(codecs, codec_at(i)->index), codec_at(i)->index);
+            const CodecPlugin* plugin = codec_at(i);
+            info("codec_enabled", is_supported(codecs, plugin->index), plugin->index);
+            if (plugin->on_stack_ready) plugin->on_stack_ready();
         }
     }
     return result;
@@ -560,9 +564,16 @@ size_t bind_codecs(const StackApi& stack) {
     return kept;
 }
 
+struct ScopedUnlock {
+    pthread_mutex_t* mutex;
+    ~ScopedUnlock() { pthread_mutex_unlock(mutex); }
+};
+
 void install() {
+    pthread_mutex_lock(&g_install_mutex);
+    ScopedUnlock unlock{&g_install_mutex};
     static bool attempted;
-    if (attempted) return;
+    if (attempted || !hook || !unhook || !is_module_enabled()) return;
     Image image{};
     dl_iterate_phdr(find_image, &image);
     if (!image.found || image.path[0] == '\0') return;
@@ -669,7 +680,7 @@ void install() {
 }
 
 void library_loaded(const char* name, void*) {
-    if (has_suffix(name, "libbluetooth_jni.so")) install();
+    if (is_module_enabled() && has_suffix(name, "libbluetooth_jni.so")) install();
 }
 }  // namespace
 
@@ -711,6 +722,8 @@ bool is_module_enabled() {
     return __atomic_load_n(&g_module_enabled, __ATOMIC_RELAXED);
 }
 
+void try_install() { install(); }
+
 bool is_stack_installed() { return __atomic_load_n(&g_stack_installed, __ATOMIC_RELAXED); }
 int resolved_symbol_count() { return __atomic_load_n(&g_resolved_count, __ATOMIC_RELAXED); }
 bool is_encoder_bound() { return __atomic_load_n(&g_encoder_bound, __ATOMIC_RELAXED); }
@@ -728,6 +741,5 @@ NativeOnModuleLoaded native_init(const NativeAPIEntries* api) {
     if (!port::target_process() || !api) return nullptr;
     port::hook = api->hook_func;
     port::unhook = api->unhook_func;
-    port::install();
     return port::library_loaded;
 }

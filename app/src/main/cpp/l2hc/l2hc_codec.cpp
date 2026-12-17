@@ -25,21 +25,19 @@ namespace {
 port::EncoderInterface observed_encoder{};
 
 bool bind_encoder(const port::StackApi& stack) {
-    // 在协商前装好 Hiecho audio-SDP 握手。耳机只有在这次交换后才在
-    // GET_CAPABILITIES 里声明 L2HC；没有它，codec 虽能注册却永远不会被选中
-    // （对方只提供 AAC）。失败不致命：codec 照样 bind。
-    // 失败不致命：codec 照样 bind。
-    echo::install(stack);
-
     const port::EncoderInterface* encoder = bind(stack);
     if (!encoder) {
         port::info("l2hc_encoder_unavailable", 0, 0);
         return false;
     }
+    // 在 bind_encoder 验证编码器已就绪后再安装 Hiecho 握手（SDP 伪造延后至 on_stack_ready）。
+    echo::install(stack);
     observed_encoder = *encoder;
     port::info("l2hc_encoder_bound", 0, 0);
     return true;
 }
+
+void on_stack_ready() { echo::start_sdp_forge(); }
 
 bool source_valid(const uint8_t* codec) { return supports_profile(codec); }
 
@@ -110,6 +108,7 @@ const port::CodecPlugin kPlugin{
     build_header,
     packet_timestamp,
     make_config_adapter,
+    on_stack_ready,
 };
 }  // namespace
 

@@ -4,6 +4,7 @@ import android.bluetooth.BluetoothCodecConfig
 import android.bluetooth.BluetoothCodecType
 import java.lang.reflect.Field
 import java.lang.reflect.Method
+import moe.chenxy.huaweipods.config.ConfigManager
 import moe.chenxy.huaweipods.hook.HookContext
 import moe.chenxy.huaweipods.hook.Log
 
@@ -47,6 +48,10 @@ object L2hcSettingsHook : HookContext() {
     private const val DEVICE_PREFERENCE = "com.android.settings.bluetooth.BluetoothDevicePreference"
 
     override fun onHook() {
+        if (!shouldLoadL2hcHooks(ConfigManager.l2hcEnabled())) {
+            Log.i(TAG, "L2HC disabled in config; skipping Settings codec hooks")
+            return
+        }
         L2hcCodecTypes.installCreateFromType(module)
         L2hcCodecTypes.installCodecName(module)
         installCodecControllers()

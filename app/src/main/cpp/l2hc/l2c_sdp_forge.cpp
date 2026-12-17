@@ -1,10 +1,12 @@
 // 作者：LostMyMind
 #include "l2c_sdp_forge.h"
 
+#include <atomic>
 #include <pthread.h>
 #include <string.h>
 #include <unistd.h>
 
+#include "l2c_echo_hook.h"
 #include "port_api.h"
 
 namespace l2hc {
@@ -42,6 +44,7 @@ SdpAddClass s_add_class = nullptr;
 SdpAddAttr s_add_attr = nullptr;
 bool s_ready = false;
 bool s_done = false;
+std::atomic<bool> s_retry_started{false};
 
 // 触发是并发可达的：后台重试线程与 AVDTP/L2CAP 回调都会调。
 // 没有锁时会插入两条同名记录，耳机的查询会拿到两条。
@@ -92,15 +95,24 @@ int sdp_forge_install(const port::StackApi& stack) {
 namespace {
 void* forge_retry_thread(void* /*arg*/) {
     for (int attempt = 0; attempt < kRetryAttempts; ++attempt) {
-        if (sdp_forge_trigger()) return nullptr;
+        if (!port::is_module_enabled() || !is_enabled()) {
+            s_retry_started.store(false, std::memory_order_release);
+            return nullptr;
+        }
+        if (sdp_forge_trigger()) {
+            s_retry_started.store(false, std::memory_order_release);
+            return nullptr;
+        }
         usleep(kRetryIntervalUs);
     }
     port::info("sdp_forge_gave_up", kRetryAttempts, 0);
+    s_retry_started.store(false, std::memory_order_release);
     return nullptr;
 }
 }  // namespace
 
 bool sdp_forge_trigger() {
+    if (!port::is_module_enabled() || !is_enabled()) return false;
     // 一个进程只加一条：SDP 数据库是进程级常驻的，加第二次会多出一条同名记录，
     // 耳机的查询会拿到两条，反而不好。蓝牙进程重启后模块重新加载，自然重来。
     //
@@ -142,10 +154,18 @@ bool sdp_forge_trigger() {
 }
 
 bool sdp_forge_start_early() {
+    if (!port::is_module_enabled() || !is_enabled()) return false;
+    pthread_mutex_lock(&s_lock);
+    const bool ready = s_ready;
+    const bool done = s_done;
+    pthread_mutex_unlock(&s_lock);
+    if (!ready || done) return done;
     // 立刻试一次：SDP 数据库若已经建好，这一步就完成，后面不再有等待。
     if (sdp_forge_trigger()) return true;
+    if (s_retry_started.exchange(true, std::memory_order_acq_rel)) return true;
     pthread_t thread;
     if (pthread_create(&thread, nullptr, forge_retry_thread, nullptr) != 0) {
+        s_retry_started.store(false, std::memory_order_release);
         port::info("sdp_forge_thread_failed", 0, 0);
         return false;
     }

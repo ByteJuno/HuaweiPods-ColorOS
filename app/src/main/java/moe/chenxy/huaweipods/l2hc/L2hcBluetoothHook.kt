@@ -65,17 +65,25 @@ object L2hcBluetoothHook : HookContext() {
     private var cachedA2dpService: Any? = null
 
     override fun onHook() {
+        if (!shouldLoadL2hcHooks(ConfigManager.l2hcEnabled())) {
+            Log.i(TAG, "L2HC disabled in config; skipping native library load and Bluetooth codec hooks")
+            return
+        }
         acceptingCallbacks.set(true)
-        L2hcCodecTypes.installCreateFromType(module)
-        L2hcCodecTypes.installCodecName(module)
-        L2hcCodecTypes.installStatusEncoderFormat(module)
 
         if (!L2hcNative.ensureLoaded()) {
             Log.e(TAG, "L2HC native library unavailable; Java codec hooks skipped")
             return
         }
+        if (!L2hcNative.prepareVendor()) {
+            Log.e(TAG, "L2HC vendor encoder unavailable; native and Java codec hooks skipped")
+            return
+        }
 
-        L2hcNative.setEchoEnabled(true)
+        L2hcCodecTypes.installCreateFromType(module)
+        L2hcCodecTypes.installCodecName(module)
+        L2hcCodecTypes.installStatusEncoderFormat(module)
+
         applyConfig(triggerRenego = false)
 
         val configListener: () -> Unit = {
@@ -103,11 +111,10 @@ object L2hcBluetoothHook : HookContext() {
 
     private fun applyConfig(triggerRenego: Boolean) {
         val cfg = ConfigManager.current()
-        L2hcNative.setEnabled(cfg.l2hcEnabled)
-        L2hcNative.setEchoEnabled(cfg.l2hcEnabled)
         L2hcNative.setTargetBitrateKbps(cfg.l2hcBitrateKbps)
         val wantHz = if (cfg.l2hcSampleRate96k) L2hcConstants.SAMPLE_RATE_96K else L2hcConstants.SAMPLE_RATE_48K
         L2hcNative.setRateHz(wantHz)
+        L2hcNative.setEnabled(cfg.l2hcEnabled)
 
         val prevEnabled = lastAppliedEnabled
         lastAppliedEnabled = cfg.l2hcEnabled

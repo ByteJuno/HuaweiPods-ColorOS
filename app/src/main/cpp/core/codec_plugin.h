@@ -36,6 +36,8 @@ struct CodecPlugin {
     // `codec` 是活的 A2dpCodecConfig 对象（可能为空）；codec 可以从中读取
     // 框架状态，例如用户请求的采样率。
     bool (*make_config)(const void* codec, const uint8_t* peer, uint8_t* result);
+    // Optional callback invoked once A2dpCodecs::init finishes (outside dlopen).
+    void (*on_stack_ready)();
 };
 
 constexpr size_t kMaxCodecs = 8;

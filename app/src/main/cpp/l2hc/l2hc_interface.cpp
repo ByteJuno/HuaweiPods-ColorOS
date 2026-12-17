@@ -541,8 +541,8 @@ uint32_t ms_since_last_frame() {
 }
 
 const port::EncoderInterface* bind(const port::StackApi& stack) {
-    if (!stack.allocate || !vendor_open()) {
-        info("l2hc_vendor_unavailable", 0, 0);
+    if (!stack.allocate || !vendor_is_loaded()) {
+        info("l2hc_vendor_not_prepared", stack.allocate != nullptr ? 1 : 0, 0);
         return nullptr;
     }
     allocate = stack.allocate;

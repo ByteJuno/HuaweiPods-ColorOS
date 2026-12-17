@@ -17,6 +17,7 @@ uint32_t write_req_fail_count();
 
 void set_module_enabled(bool enabled);
 bool is_module_enabled();
+void try_install();
 bool is_stack_installed();
 int resolved_symbol_count();
 bool is_encoder_bound();

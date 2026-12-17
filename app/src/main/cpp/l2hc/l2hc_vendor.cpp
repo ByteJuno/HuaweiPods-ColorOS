@@ -1,7 +1,9 @@
 // 作者：LostMyMind
 #include "l2hc_vendor.h"
 
+#include <atomic>
 #include <dlfcn.h>
+#include <pthread.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -17,8 +19,14 @@ using Init = int (*)(void**, void*, int);
 using ParamFn = int (*)(void*, void*);
 using Apply = int (*)(void*, void*);
 
+pthread_mutex_t g_vendor_lock = PTHREAD_MUTEX_INITIALIZER;
+std::atomic<bool> g_vendor_loaded{false};
+std::atomic<bool> g_vendor_ready{false};
+
 void* lib = nullptr;
 void* state = nullptr;
+GetSize get_size = nullptr;
+Init vendor_init = nullptr;
 ParamFn get_param = nullptr;
 ParamFn set_param = nullptr;
 Apply apply = nullptr;
@@ -51,7 +59,7 @@ bool sibling_path(char* out, size_t capacity) {
     return true;
 }
 
-void* try_open(const char* path) {
+void* open_library_locked(const char* path) {
     void* handle = dlopen(path, RTLD_NOW);
     if (!handle) {
         const char* error = dlerror();
@@ -74,56 +82,89 @@ void* try_open(const char* path) {
         dlclose(handle);
         return nullptr;
     }
-    void* block = nullptr;
-    if (posix_memalign(&block, 64, (static_cast<size_t>(size) + 63) & ~(size_t)63) != 0) {
-        dlclose(handle);
-        return nullptr;
-    }
-    memset(block, 0, size);
-    void* handle_out = nullptr;
-    if (vi(&handle_out, block, static_cast<int>(size)) != 0) {
-        info("l2hc_vendor_init", 0, 0);
-        free(block);
-        dlclose(handle);
-        return nullptr;
-    }
-    state = block;
+    get_size = gs;
+    vendor_init = vi;
     get_param = gp;
     set_param = sp;
     apply = ap;
-    if (gp(state, &current) != 0) memset(&current, 0, sizeof(current));
-    info("l2hc_vendor_open", static_cast<int>(size), 0);
     return handle;
+}
+
+bool init_state_locked() {
+    if (state && apply) {
+        g_vendor_ready.store(true, std::memory_order_release);
+        return true;
+    }
+    if (!lib || !get_size || !vendor_init || !apply) return false;
+    uint32_t size = 0;
+    if (get_size(&size) != 0 || size < 1024 || size > (32u << 20)) {
+        info("l2hc_vendor_size", static_cast<int>(size), 0);
+        return false;
+    }
+    void* block = nullptr;
+    if (posix_memalign(&block, 64, (static_cast<size_t>(size) + 63) & ~(size_t)63) != 0) {
+        return false;
+    }
+    memset(block, 0, size);
+    void* handle_out = nullptr;
+    if (vendor_init(&handle_out, block, static_cast<int>(size)) != 0) {
+        info("l2hc_vendor_init", 0, 0);
+        free(block);
+        return false;
+    }
+    state = block;
+    if (!get_param || get_param(state, &current) != 0) memset(&current, 0, sizeof(current));
+    g_vendor_ready.store(true, std::memory_order_release);
+    info("l2hc_vendor_open", static_cast<int>(size), 0);
+    return true;
 }
 
 }  // namespace
 
 bool vendor_open() {
-    if (lib && state && apply) return true;
-    char sibling[512];
-    if (sibling_path(sibling, sizeof(sibling))) {
-        lib = try_open(sibling);
+    pthread_mutex_lock(&g_vendor_lock);
+    if (state && apply) {
+        g_vendor_ready.store(true, std::memory_order_release);
+        pthread_mutex_unlock(&g_vendor_lock);
+        return true;
     }
-    for (size_t i = 0; !lib && i < sizeof(kFallbackPaths) / sizeof(kFallbackPaths[0]); ++i) {
-        lib = try_open(kFallbackPaths[i]);
+    if (!lib) {
+        char sibling[512];
+        if (sibling_path(sibling, sizeof(sibling))) {
+            lib = open_library_locked(sibling);
+        }
+        for (size_t i = 0; !lib && i < sizeof(kFallbackPaths) / sizeof(kFallbackPaths[0]); ++i) {
+            lib = open_library_locked(kFallbackPaths[i]);
+        }
+        if (!lib) {
+            info("l2hc_vendor_unavailable", 0, 0);
+            pthread_mutex_unlock(&g_vendor_lock);
+            return false;
+        }
+        g_vendor_loaded.store(true, std::memory_order_release);
     }
-    if (!lib) info("l2hc_vendor_unavailable", 0, 0);
-    return lib != nullptr;
+    const bool ok = init_state_locked();
+    pthread_mutex_unlock(&g_vendor_lock);
+    return ok;
 }
 
 void vendor_close() {
-    if (state) free(state);
-    if (lib) dlclose(lib);
-    lib = nullptr;
-    state = nullptr;
-    get_param = nullptr;
-    set_param = nullptr;
-    apply = nullptr;
+    pthread_mutex_lock(&g_vendor_lock);
+    g_vendor_ready.store(false, std::memory_order_release);
+    if (state) {
+        free(state);
+        state = nullptr;
+    }
     memset(&current, 0, sizeof(current));
+    pthread_mutex_unlock(&g_vendor_lock);
 }
 
 bool vendor_configure(uint32_t rate, int bits, int channels, int frame, int bitrate) {
-    if (!state || !apply) return false;
+    pthread_mutex_lock(&g_vendor_lock);
+    if (!state || !apply) {
+        pthread_mutex_unlock(&g_vendor_lock);
+        return false;
+    }
     VendorParams params;
     if (!get_param || get_param(state, &params) != 0) params = current;
     params.rate = static_cast<int32_t>(rate);
@@ -133,15 +174,17 @@ bool vendor_configure(uint32_t rate, int bits, int channels, int frame, int bitr
     params.bitrate = static_cast<int16_t>(bitrate);
     if (!set_param || set_param(state, &params) != 0) {
         info("l2hc_vendor_reject", bitrate, frame);
+        pthread_mutex_unlock(&g_vendor_lock);
         return false;
     }
     current = params;
+    pthread_mutex_unlock(&g_vendor_lock);
     info("l2hc_vendor_config", static_cast<int>(rate), bitrate);
     return true;
 }
 
 int vendor_encode(const uint8_t* pcm, uint32_t bytes, uint8_t* out, uint32_t capacity) {
-    if (!apply || !state) return -1;
+    if (!g_vendor_ready.load(std::memory_order_acquire) || !apply || !state) return -1;
     if ((reinterpret_cast<uintptr_t>(pcm) & 7) != 0 ||
         (reinterpret_cast<uintptr_t>(out) & 7) != 0)
         return -31;
@@ -155,6 +198,8 @@ int vendor_encode(const uint8_t* pcm, uint32_t bytes, uint8_t* out, uint32_t cap
     return io.out_bytes;
 }
 
-bool vendor_ready() { return state && apply; }
+bool vendor_is_loaded() { return g_vendor_loaded.load(std::memory_order_acquire); }
+
+bool vendor_ready() { return g_vendor_ready.load(std::memory_order_acquire); }
 
 }  // namespace l2hc

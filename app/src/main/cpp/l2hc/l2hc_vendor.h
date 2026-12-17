@@ -53,6 +53,7 @@ bool vendor_configure(uint32_t rate, int bits, int channels, int frame, int bitr
 // 编码一个 PCM 块。两个缓冲都必须 8 字节对齐。返回编码字节数（>0），
 // 负值表示库错误 / 容量溢出。
 int vendor_encode(const uint8_t* pcm, uint32_t bytes, uint8_t* out, uint32_t capacity);
+bool vendor_is_loaded();
 bool vendor_ready();
 
 }  // namespace l2hc

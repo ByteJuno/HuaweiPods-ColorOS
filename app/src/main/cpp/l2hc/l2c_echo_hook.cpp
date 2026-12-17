@@ -43,7 +43,7 @@ constexpr size_t kLcbBdAddrOffset = 0x38;   // Verified in oplus_L2CA_recv_peer_
 constexpr size_t kL2cPayloadOffset = 0x14;  // Verified in l2cu_send_peer_echo_rsp / l2cu_build_header
 constexpr uint16_t kMaxEchoPayload = 512;
 
-std::atomic<bool> g_enabled{true};
+std::atomic<bool> g_enabled{false};
 std::atomic<bool> g_installed{false};
 std::atomic<uint8_t> g_next_sig_id{1};
 
@@ -383,11 +383,16 @@ bool install(const port::StackApi& stack) {
     }
 
     sdp_forge_install(stack);
-    sdp_forge_start_early();
 
-    g_installed.store(true);
+    g_installed.store(true, std::memory_order_release);
     port::info("echo_installed", 1, 0);
     return original_oplus_echo_cmd != nullptr;
+}
+
+void start_sdp_forge() {
+    if (!g_installed.load(std::memory_order_acquire)) return;
+    if (!g_enabled.load(std::memory_order_relaxed) || !port::is_module_enabled()) return;
+    sdp_forge_start_early();
 }
 
 void set_enabled(bool enabled) {

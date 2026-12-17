@@ -4,14 +4,12 @@ import android.content.SharedPreferences
 import android.os.Bundle
 import io.github.libxposed.api.XposedInterface
 import io.github.libxposed.api.XposedModule
-import io.github.libxposed.api.XposedModuleInterface.ModuleLoadedParam
 import io.github.libxposed.api.XposedModuleInterface.PackageLoadedParam
 import java.lang.reflect.Executable
 import moe.chenxy.huaweipods.config.ConfigManager
 import moe.chenxy.huaweipods.config.DeviceRoutePrefs
 import moe.chenxy.huaweipods.config.LowLatencyPrefs
 import moe.chenxy.huaweipods.l2hc.L2hcBluetoothHook
-import moe.chenxy.huaweipods.l2hc.L2hcCodecTypes
 import moe.chenxy.huaweipods.l2hc.L2hcSettingsHook
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRouteResolver
 import moe.chenxy.huaweipods.utils.ModuleResourceResolver
@@ -22,20 +20,6 @@ open class HookEntry : XposedModule() {
     private val loadedPackages = linkedMapOf<String, ClassLoader>()
     private val loadedHooks = mutableListOf<LoadedHook>()
     private val strictInstall = ThreadLocal.withInitial { false }
-
-    override fun onModuleLoaded(param: ModuleLoadedParam) {
-        val process = param.processName
-        if (process == "com.android.bluetooth" ||
-            process == "com.android.settings" ||
-            process == "com.oplus.wirelesssettings"
-        ) {
-            L2hcCodecTypes.installCreateFromType(this)
-            L2hcCodecTypes.installCodecName(this)
-        }
-        if (process == "com.android.bluetooth") {
-            L2hcCodecTypes.installStatusEncoderFormat(this)
-        }
-    }
 
     override fun onPackageLoaded(param: PackageLoadedParam) {
         if (!param.isFirstPackage) return

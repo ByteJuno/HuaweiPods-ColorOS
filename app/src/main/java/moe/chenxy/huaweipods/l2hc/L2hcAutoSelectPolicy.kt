@@ -10,6 +10,8 @@ internal const val L2HC_SOURCE_CODEC_TYPE_INVALID = 1_000_000
 internal fun l2hcTargetCodecPriority(forAutoSelect: Boolean): Int =
     if (forAutoSelect) L2HC_AUTO_SELECT_PRIORITY else L2HC_MAX_CONFIG_PRIORITY
 
+internal fun shouldLoadL2hcHooks(l2hcEnabled: Boolean): Boolean = l2hcEnabled
+
 /**
  * Tracks per-device manual codec selections made outside our auto-select path (such as
  * switching back to AAC in System Developer Options) so `codecConfigUpdated` stops forcing L2HC

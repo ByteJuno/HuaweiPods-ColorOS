@@ -5,7 +5,15 @@
 #include "l2c_echo_hook.h"
 #include "l2hc_codec_state.h"
 #include "l2hc_interface.h"
+#include "l2hc_vendor.h"
 #include "port_api.h"
+
+extern "C" __attribute__((visibility("default"), used)) JNIEXPORT jboolean JNICALL
+Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativePrepareVendor(JNIEnv*, jclass) {
+    const bool ok = l2hc::vendor_open();
+    port::info("l2hc_vendor_prepared", ok ? 1 : 0, 0);
+    return ok ? JNI_TRUE : JNI_FALSE;
+}
 
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
 Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSetEnabled(JNIEnv*, jclass, jboolean enabled) {
@@ -13,6 +21,9 @@ Java_moe_chenxy_huaweipods_l2hc_L2hcNative_nativeSetEnabled(JNIEnv*, jclass, jbo
     port::set_module_enabled(on);
     l2hc::echo::set_enabled(on);
     port::info("l2hc_module_enabled", on ? 1 : 0, 0);
+    if (on) {
+        port::try_install();
+    }
 }
 
 extern "C" __attribute__((visibility("default"), used)) JNIEXPORT void JNICALL
