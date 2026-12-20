@@ -132,6 +132,9 @@ internal data class ColorOsVolumeDetailDeviceState(
     val inEar: Boolean? = null,
     val lastAncWriteMs: Long? = null,
     val lastSpatialWriteMs: Long? = null,
+    /** 最近一次真机回读/写入确认的本地时间（乐观写入不算）。 */
+    val ancConfirmedAtMs: Long? = null,
+    val spatialConfirmedAtMs: Long? = null,
 ) {
     fun earStateMask(): Int = colorOsVolumeEarStateMask(
         leftConnected = leftConnected,
@@ -162,6 +165,28 @@ internal fun shouldRefreshVolumeMode(
     }
     return lastRequestMs == null || nowMs - lastRequestMs >= 3_000L
 }
+
+/**
+ * 读取路径的新鲜度判定：显示值太旧且近期没查过才补发查询。
+ * 乐观写入窗口内不查，避免把用户刚选的目标盖回旧值。
+ */
+internal fun shouldRefreshStaleVolumeMode(
+    confirmedAtMs: Long?,
+    lastWriteMs: Long?,
+    lastRequestMs: Long?,
+    nowMs: Long,
+    freshForMs: Long = 5_000L,
+): Boolean {
+    if (lastWriteMs != null && nowMs - lastWriteMs < ColorOsVolumeDetailStateStore.DEFAULT_OPTIMISTIC_WRITE_WINDOW_MS) {
+        return false
+    }
+    if (confirmedAtMs != null && nowMs - confirmedAtMs < freshForMs) return false
+    return lastRequestMs == null || nowMs - lastRequestMs >= 3_000L
+}
+
+/** 写入后是否还没收到任何一次回读确认。 */
+internal fun needsWriteVerification(confirmedAtMs: Long?, writeRequestedAtMs: Long): Boolean =
+    confirmedAtMs == null || confirmedAtMs < writeRequestedAtMs
 
 internal class ColorOsVolumeDetailStateStore(
     private val optimisticWriteWindowMs: Long = DEFAULT_OPTIMISTIC_WRITE_WINDOW_MS,
@@ -289,6 +314,7 @@ internal class ColorOsVolumeDetailStateStore(
             route = resolvedRoute,
             ancMode = mode,
             lastAncWriteMs = if (cached) existing?.lastAncWriteMs else null,
+            ancConfirmedAtMs = if (cached) existing?.ancConfirmedAtMs else nowMs,
         )
         states[key] = updated
         return ColorOsVolumeDetailDelta(
@@ -305,6 +331,7 @@ internal class ColorOsVolumeDetailStateStore(
         displayName: String?,
         route: HuaweiDeviceRoute?,
         mode: FreeClip2SpatialAudioMode,
+        nowMs: Long,
     ): ColorOsVolumeDetailDelta {
         val key = normalizeAddress(address) ?: return ColorOsVolumeDetailDelta()
         disconnectedAddresses.remove(key)
@@ -318,6 +345,7 @@ internal class ColorOsVolumeDetailStateStore(
             route = resolvedRoute,
             spatialMode = mode,
             lastSpatialWriteMs = null,
+            spatialConfirmedAtMs = nowMs,
         )
         states[key] = updated
         return ColorOsVolumeDetailDelta(

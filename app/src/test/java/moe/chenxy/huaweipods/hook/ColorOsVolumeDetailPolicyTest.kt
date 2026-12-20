@@ -20,6 +20,20 @@ class ColorOsVolumeDetailPolicyTest {
         assertTrue(shouldRefreshVolumeMode(true, true, 3_000L, null, 5_500L))
     }
 
+    @Test
+    fun `stale reads revalidate and unconfirmed writes are verified`() {
+        assertFalse(shouldRefreshStaleVolumeMode(5_000L, null, null, 6_000L))
+        assertTrue(shouldRefreshStaleVolumeMode(1_000L, null, null, 6_100L))
+        assertTrue(shouldRefreshStaleVolumeMode(null, null, null, 100L))
+        assertFalse(shouldRefreshStaleVolumeMode(1_000L, null, 4_000L, 6_000L))
+        assertFalse(shouldRefreshStaleVolumeMode(1_000L, 5_000L, null, 6_000L))
+        assertTrue(shouldRefreshStaleVolumeMode(1_000L, 5_000L, null, 7_600L))
+
+        assertFalse(needsWriteVerification(3_000L, 2_000L))
+        assertTrue(needsWriteVerification(1_000L, 2_000L))
+        assertTrue(needsWriteVerification(null, 2_000L))
+    }
+
     // 17.99.02.1020 has refreshSupportType but no refreshWearState.
     private class Controller17 {
         fun refreshSupportType() = Unit
@@ -193,11 +207,15 @@ class ColorOsVolumeDetailPolicyTest {
         )
         assertTrue(freshRollback.ancChanged)
         assertEquals(NoiseControlMode.TRANSPARENCY, store.get(addr)?.ancMode)
+        assertEquals(2_200L, store.get(addr)?.ancConfirmedAtMs)
 
         // Spatial update & wear state update.
-        val spatialDelta = store.onSpatialChanged(addr, null, null, FreeClip2SpatialAudioMode.HEAD_TRACKING)
+        val spatialDelta = store.onSpatialChanged(
+            addr, null, null, FreeClip2SpatialAudioMode.HEAD_TRACKING, nowMs = 2_300L,
+        )
         assertTrue(spatialDelta.spatialChanged)
         assertEquals(FreeClip2SpatialAudioMode.HEAD_TRACKING, store.get(addr)?.spatialMode)
+        assertEquals(2_300L, store.get(addr)?.spatialConfirmedAtMs)
 
         val wearDelta = store.onBattery(
             address = addr,
