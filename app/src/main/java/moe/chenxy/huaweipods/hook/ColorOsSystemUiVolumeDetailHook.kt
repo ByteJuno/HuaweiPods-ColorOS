@@ -61,7 +61,8 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         "com.android.settingslib.media.BluetoothMediaDevice"
     private const val VOLUME_DETAIL_TYPE = 2
     private const val EXTRA_STATE_CACHED = "state_cached"
-    private const val REFRESH_MIN_INTERVAL_MS = 3_000L
+    private const val CONNECTION_RECHECK_MS = 3_500L
+    private val connectionRechecks = mutableMapOf<String, Runnable>()
 
     private val lifecycleLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -142,6 +143,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         }
         synchronized(controllers) { controllers.clear() }
         synchronized(mediaRepositories) { mediaRepositories.clear() }
+        connectionRechecks.clear()
         lastRefreshRequestMs.clear()
         store.clear()
     }
@@ -290,7 +292,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 resolved = resolved,
                 delta = ColorOsVolumeDetailDelta(deviceChanged = true, wearChanged = true),
             )
-            requestMissingModesIfNeeded(ctx, resolved)
+            requestModes(ctx, resolved, revalidate = false)
             result = null
         }
 
@@ -537,7 +539,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 restoreVolumeSupport(existingSupport, expectedSupport)
             }
             setEarStateMask(controller, earMask)
-            requestMissingModesIfNeeded(ctx, resolved)
+            requestModes(ctx, resolved, revalidate = true)
             return
         }
         val newDevice = createActiveDevice(resolved.displayName, resolved.address, expectedSupport)
@@ -562,7 +564,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         postOnControllerHandler(controller) {
             if (!stopped) notifyCallbacks(controller, deviceChanged = true)
         }
-        requestMissingModesIfNeeded(ctx, resolved)
+        requestModes(ctx, resolved, revalidate = true)
     }
 
     private fun handleStateBroadcast(intent: Intent) {
@@ -581,6 +583,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
 
             when (HuaweiPodsAction.canonical(intent.action)) {
                 HuaweiPodsAction.ACTION_PODS_DISCONNECTED -> {
+                    connectionRechecks.remove(normalizedAddress)?.let { mainHandler.removeCallbacks(it) }
                     store.onDisconnected(normalizedAddress)
                     lastRefreshRequestMs.remove("anc:$normalizedAddress")
                     lastRefreshRequestMs.remove("spatial:$normalizedAddress")
@@ -589,6 +592,18 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 HuaweiPodsAction.ACTION_PODS_CONNECTED -> {
                     val resolvedRoute = route ?: return@runCatching
                     val delta = store.onConnected(normalizedAddress, name, resolvedRoute)
+                    // Bluetooth already queries at connect. Recheck once after the profile settles.
+                    if (normalizedAddress !in connectionRechecks) {
+                        val recheck = Runnable {
+                            connectionRechecks.remove(normalizedAddress)
+                            if (stopped) return@Runnable
+                            val state = store.get(normalizedAddress) ?: return@Runnable
+                            val target = ResolvedHuaweiMediaDevice(state.address, state.displayName, state.route)
+                            requestModes(appContext, target, revalidate = true)
+                        }
+                        connectionRechecks[normalizedAddress] = recheck
+                        mainHandler.postDelayed(recheck, CONNECTION_RECHECK_MS)
+                    }
                     syncStoreUpdateToControllers(normalizedAddress, delta)
                 }
                 HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED -> {
@@ -732,14 +747,17 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         }
     }
 
-    private fun requestMissingModesIfNeeded(context: Context?, resolved: ResolvedHuaweiMediaDevice) {
+    private fun requestModes(context: Context?, resolved: ResolvedHuaweiMediaDevice, revalidate: Boolean) {
         val hostContext = context ?: return
         val existing = store.get(resolved.address)
         val now = SystemClock.elapsedRealtime()
-        if (resolved.route.supportsAnc && existing?.ancMode == null) {
+        if (resolved.route.supportsAnc) {
             val key = "anc:${resolved.address}"
-            val lastAt = lastRefreshRequestMs[key] ?: 0L
-            if (now - lastAt >= REFRESH_MIN_INTERVAL_MS) {
+            if (shouldRefreshVolumeMode(
+                    revalidate, existing?.ancMode != null, existing?.lastAncWriteMs,
+                    lastRefreshRequestMs[key], now,
+                )
+            ) {
                 lastRefreshRequestMs[key] = now
                 dispatchControlBroadcast(
                     context = hostContext,
@@ -749,17 +767,20 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 )
             }
         }
-        if (resolved.route.supportsSpatialAudio && existing?.spatialMode == null) {
+        if (resolved.route.supportsSpatialAudio) {
             val key = "spatial:${resolved.address}"
-            val lastAt = lastRefreshRequestMs[key] ?: 0L
-            if (now - lastAt >= REFRESH_MIN_INTERVAL_MS) {
+            if (shouldRefreshVolumeMode(
+                    revalidate, existing?.spatialMode != null, existing?.lastSpatialWriteMs,
+                    lastRefreshRequestMs[key], now,
+                )
+            ) {
                 lastRefreshRequestMs[key] = now
                 dispatchControlBroadcast(
                     context = hostContext,
                     action = HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_REFRESH,
                     address = resolved.address,
                     route = resolved.route,
-                )
+                ) { putExtra("force", revalidate) }
             }
         }
     }

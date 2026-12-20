@@ -10,6 +10,16 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class ColorOsVolumeDetailPolicyTest {
+    @Test
+    fun `connection recheck and expansion revalidate known modes without duplicate reads`() {
+        assertFalse(shouldRefreshVolumeMode(false, true, null, null, 100L))
+        assertTrue(shouldRefreshVolumeMode(false, false, null, null, 100L))
+        assertTrue(shouldRefreshVolumeMode(true, true, null, 100L, 3_500L))
+        assertFalse(shouldRefreshVolumeMode(true, true, null, 3_500L, 3_510L))
+        assertFalse(shouldRefreshVolumeMode(true, true, 3_000L, null, 3_500L))
+        assertTrue(shouldRefreshVolumeMode(true, true, 3_000L, null, 5_500L))
+    }
+
     // 17.99.02.1020 has refreshSupportType but no refreshWearState.
     private class Controller17 {
         fun refreshSupportType() = Unit

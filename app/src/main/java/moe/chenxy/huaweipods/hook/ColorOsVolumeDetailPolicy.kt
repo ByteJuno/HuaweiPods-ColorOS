@@ -149,6 +149,20 @@ internal data class ColorOsVolumeDetailDelta(
     val wearChanged: Boolean = false,
 )
 
+internal fun shouldRefreshVolumeMode(
+    revalidate: Boolean,
+    known: Boolean,
+    lastWriteMs: Long?,
+    lastRequestMs: Long?,
+    nowMs: Long,
+): Boolean {
+    if (known && !revalidate) return false
+    if (lastWriteMs != null && nowMs - lastWriteMs < ColorOsVolumeDetailStateStore.DEFAULT_OPTIMISTIC_WRITE_WINDOW_MS) {
+        return false
+    }
+    return lastRequestMs == null || nowMs - lastRequestMs >= 3_000L
+}
+
 internal class ColorOsVolumeDetailStateStore(
     private val optimisticWriteWindowMs: Long = DEFAULT_OPTIMISTIC_WRITE_WINDOW_MS,
 ) {
