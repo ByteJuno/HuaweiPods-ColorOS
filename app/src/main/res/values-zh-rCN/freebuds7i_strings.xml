@@ -23,6 +23,9 @@
     <string name="freebuds7i_eq_reset">重置</string>
     <string name="freebuds7i_eq_apply">应用</string>
     <string name="freebuds7i_high_quality_audio">高清音质</string>
+    <string name="freebuds6i_quality_first">音质优先</string>
+    <string name="freebuds6i_codec">当前蓝牙编码</string>
+    <string name="freebuds6i_active_codec">当前编码 · %1$s</string>
     <string name="freebuds7i_dual_device">双设备连接</string>
     <string name="freebuds7i_dual_device_summary">查看耳机记住的设备，并移除不再使用的设备。</string>
     <string name="freebuds7i_dual_device_refresh">刷新列表</string>

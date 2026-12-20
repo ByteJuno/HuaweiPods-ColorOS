@@ -74,6 +74,7 @@ import moe.chenxy.huaweipods.pods.supportsAncSubMode
 import moe.chenxy.huaweipods.pods.supportsDiscreteAncLevels
 import moe.chenxy.huaweipods.pods.supportsTransparency
 import moe.chenxy.huaweipods.pods.transparencySubModes
+import moe.chenxy.huaweipods.smartaudio.SmartAudioImageCache
 import moe.chenxy.huaweipods.ui.dialogs.AvailableUpdateDialog
 import moe.chenxy.huaweipods.ui.dialogs.UpdatedAppDialog
 import moe.chenxy.huaweipods.ui.pages.AboutPageActions
@@ -553,9 +554,23 @@ internal fun MainUI(
             override fun onReceive(p0: Context?, p1: Intent?) {
                 val intent = p1 ?: return
                 if (!HuaweiPodsBroadcastTrustPolicy.shouldAcceptBroadcast(intent.action, sentFromPackage)) return
-                when (HuaweiPodsAction.canonical(intent.action)) {
+                val action = HuaweiPodsAction.canonical(intent.action)
+                val incomingAddress = intent.getStringExtra("address")
+                // 切换设备时，上一副耳机的电量、降噪和断开通知可能晚于新连接到达。
+                val sessionUpdate = action == HuaweiPodsAction.ACTION_PODS_ANC_CHANGED ||
+                    action == HuaweiPodsAction.ACTION_HUAWEI_ANC_LEVEL_CHANGED ||
+                    action == HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED ||
+                    action == HuaweiPodsAction.ACTION_PODS_DISCONNECTED ||
+                    (action == HuaweiPodsAction.ACTION_PODS_CONNECTION_STATE_CHANGED &&
+                        intent.getStringExtra("state") in listOf("disconnected", "error"))
+                val connectionUpdate = action == HuaweiPodsAction.ACTION_PODS_CONNECTED ||
+                    action == HuaweiPodsAction.ACTION_PODS_CONNECTION_STATE_CHANGED
+                if (sessionUpdate || connectionUpdate) {
+                    val active = if (sessionUpdate) connectedDeviceAddress else ""
+                    if (!acceptPodSessionUpdate(active, connectingDeviceAddress, incomingAddress)) return
+                }
+                when (action) {
                     HuaweiPodsAction.ACTION_PODS_ANC_CHANGED -> {
-                        connectedDeviceAddress = intent.getStringExtra("address") ?: connectedDeviceAddress
                         val route = currentDeviceRoute()
                         val reportedMode = NoiseControlMode.fromBroadcastStatus(
                             intent.getIntExtra("status", NoiseControlMode.UNKNOWN.broadcastStatus),
@@ -599,13 +614,13 @@ internal fun MainUI(
                     }
 
                     HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED -> {
-                        connectedDeviceAddress = intent.getStringExtra("address") ?: connectedDeviceAddress
                         intent.parcelableBatteryStatus()?.let { batteryParams.value = it }
                     }
 
                     HuaweiPodsAction.ACTION_PODS_CONNECTED -> {
                         val deviceName = intent.getStringExtra("device_name")
-                        val shouldOpenEarphones = connectingDeviceAddress != null || !hasAppliedDefaultTab
+                        val requestedConnection = connectingDeviceAddress != null
+                        val shouldOpenEarphones = requestedConnection || !hasAppliedDefaultTab
                         val previousAddress = connectedDeviceAddress
                         val previousRoute = currentDeviceRoute()
                         connectedDeviceAddress = resolvedConnectedAddress(
@@ -622,6 +637,9 @@ internal fun MainUI(
                             !previousAddress.equals(connectedDeviceAddress, ignoreCase = true) ||
                             previousRoute != route
                         ) {
+                            if (!requestedConnection && previousAddress.isNotBlank()) {
+                                batteryParams.value = BatteryParams()
+                            }
                             ancMode.value = NoiseControlMode.UNKNOWN
                             huaweiAncLevel.value = route.defaultAncSubMode
                                 ?: UNKNOWN_HUAWEI_ANC_SUBMODE
@@ -674,7 +692,6 @@ internal fun MainUI(
                             )
                             applyNavigationTransition(navTransition)
                         } else if (hookConnectionState == "connecting") {
-                            val incomingAddress = intent.getStringExtra("address")
                             if (!incomingAddress.isNullOrBlank() &&
                                 !incomingAddress.equals(connectedDeviceAddress, ignoreCase = true)
                             ) {
@@ -1352,6 +1369,10 @@ internal fun MainUI(
                             bottomPopupEnabled.value = it
                             ConfigManager.updateBottomPopupEnabled(prefs, xposedService, it)
                             broadcastConfigChanged(context, "com.android.bluetooth")
+                            if (it) coroutineScope.launch(Dispatchers.IO) {
+                                runCatching { SmartAudioImageCache.resumePending(context.applicationContext) }
+                                    .onFailure { error -> Log.w("HuaweiPods-animation", "Unable to prepare official animations", error) }
+                            }
                         },
                         notificationClickAction = notificationClickAction,
                         onNotificationClickActionChange = {
@@ -1699,6 +1720,11 @@ private fun isLauncherIconHidden(context: Context): Boolean {
     val component = ComponentName(BuildConfig.APPLICATION_ID, "moe.chenxy.huaweipods.LauncherActivity")
     val state = context.packageManager.getComponentEnabledSetting(component)
     return state == PackageManager.COMPONENT_ENABLED_STATE_DISABLED
+}
+
+internal fun acceptPodSessionUpdate(connected: String, connecting: String?, incoming: String?): Boolean {
+    val expected = connecting?.takeIf { it.isNotBlank() } ?: connected
+    return expected.isBlank() || incoming.isNullOrBlank() || expected.equals(incoming, ignoreCase = true)
 }
 
 private fun setLauncherIconHidden(context: Context, hidden: Boolean) {

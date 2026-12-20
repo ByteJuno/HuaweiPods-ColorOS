@@ -9,21 +9,18 @@ import android.content.res.Configuration
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.util.Log
-import android.widget.Toast
 import androidx.compose.foundation.Image
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
-import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyListScope
 import androidx.compose.runtime.Composable
@@ -34,7 +31,6 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.painter.BitmapPainter
 import androidx.compose.ui.graphics.painter.Painter
@@ -43,12 +39,10 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.state.ToggleableState
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.Dp
-import androidx.compose.ui.unit.sp
 import moe.chenxy.huaweipods.R
 import moe.chenxy.huaweipods.config.ConfigManager
 import moe.chenxy.huaweipods.config.DeviceRoutePrefs
@@ -60,7 +54,9 @@ import moe.chenxy.huaweipods.ui.components.AncSwitch
 import moe.chenxy.huaweipods.ui.components.FreeBuds5Controls
 import moe.chenxy.huaweipods.ui.components.FreeBuds4eControls
 import moe.chenxy.huaweipods.ui.components.FreeBuds6iControls
+import moe.chenxy.huaweipods.ui.components.FreeBuds7iChoicePreference
 import moe.chenxy.huaweipods.ui.components.FreeBuds7iControls
+import moe.chenxy.huaweipods.ui.components.PodConnectionControls
 import moe.chenxy.huaweipods.ui.components.FreeBudsProControls
 import moe.chenxy.huaweipods.ui.components.FreeBudsPro5Controls
 import moe.chenxy.huaweipods.ui.components.FreeClipControls
@@ -86,8 +82,6 @@ import moe.chenxy.huaweipods.pods.supportsTransparency
 import moe.chenxy.huaweipods.pods.supportsWindNoiseReduction
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
-import top.yukonga.miuix.kmp.basic.Checkbox
-import top.yukonga.miuix.kmp.overlay.OverlayDialog
 import top.yukonga.miuix.kmp.theme.MiuixTheme
 
 private const val GESTURE_TAG = "HuaweiPods-Gesture"
@@ -129,7 +123,7 @@ fun PodDetailPage(
         mutableStateOf(readGesturePreference(gesturePrefs, connectedDeviceAddress, HuaweiGestureSide.RIGHT))
     }
 
-    fun setGestureAction(side: HuaweiGestureSide, action: HuaweiGestureAction) {
+    fun setGestureAction(side: HuaweiGestureSide, action: HuaweiGestureAction, done: (Boolean) -> Unit) {
         context.sendHuaweiGestureSetCommand(
             connectedDeviceAddress,
             deviceRoute,
@@ -137,7 +131,7 @@ fun PodDetailPage(
             action,
         ) { success ->
             if (!success) {
-                Toast.makeText(context, R.string.connect_failed, Toast.LENGTH_SHORT).show()
+                done(false)
                 return@sendHuaweiGestureSetCommand
             }
             if (side == HuaweiGestureSide.LEFT) {
@@ -146,6 +140,7 @@ fun PodDetailPage(
                 rightGestureAction = action
             }
             writeGesturePreference(gesturePrefs, connectedDeviceAddress, side, action)
+            done(true)
         }
     }
 
@@ -165,17 +160,19 @@ fun PodDetailPage(
             ) {
                 Image(
                     painter = rememberPodImagePainter(boxImagePath, deviceRoute),
-                    contentDescription = "Earphones",
+                    contentDescription = podName,
                     modifier = Modifier
-                        .fillMaxWidth(0.82f)
-                        .widthIn(max = 360.dp),
-                    contentScale = ContentScale.FillWidth
+                        .weight(1f, fill = false)
+                        .widthIn(max = 320.dp)
+                        .fillMaxWidth(0.82f),
+                    contentScale = ContentScale.Fit
                 )
                 Text(
                     text = podName,
                     modifier = Modifier.padding(top = 12.dp),
-                    fontSize = 22.sp,
-                    fontWeight = FontWeight.Bold
+                    style = MiuixTheme.textStyles.headline1,
+                    textAlign = TextAlign.Center,
+                    fontWeight = FontWeight.Medium
                 )
             }
 
@@ -184,7 +181,7 @@ fun PodDetailPage(
                     .weight(1f)
                     .fillMaxSize(),
                 contentPadding = PaddingValues(top = 12.dp),
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.spacedBy(12.dp, Alignment.CenterVertically),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
                 podControlItems(
@@ -209,16 +206,18 @@ fun PodDetailPage(
     LazyColumn(
         modifier = modifier.fillMaxSize(),
         contentPadding = contentPadding,
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         item {
             Image(
                 painter = rememberPodImagePainter(boxImagePath, deviceRoute),
-                contentDescription = "Earphones",
+                contentDescription = podName,
                 modifier = Modifier
-                    .fillMaxWidth(0.7f)
-                    .padding(vertical = 16.dp),
-                contentScale = ContentScale.FillWidth
+                    .widthIn(max = 220.dp)
+                    .fillMaxWidth(0.94f)
+                    .aspectRatio(1.15f),
+                contentScale = ContentScale.Fit
             )
         }
 
@@ -292,26 +291,26 @@ private fun LazyListScope.podControlItems(
     gestureControlEnabled: Boolean,
     leftGestureAction: HuaweiGestureAction,
     rightGestureAction: HuaweiGestureAction,
-    onGestureActionChange: (HuaweiGestureSide, HuaweiGestureAction) -> Unit,
+    onGestureActionChange: (HuaweiGestureSide, HuaweiGestureAction, (Boolean) -> Unit) -> Unit,
     bottomContentPadding: Dp
 ) {
     item {
-        Card(
-            modifier = Modifier.padding(horizontal = 12.dp)
-        ) {
+        Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
             PodStatus(
                 batteryParams = batteryParams,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 16.dp),
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 14.dp),
                 showCase = !deviceRoute.isSupported || deviceRoute.hasChargingCase
             )
         }
     }
 
+    if (deviceRoute.isSupported && deviceRoute != HuaweiDeviceRoute.HUAWEI_FREEBUDS6I) {
+        item { PodConnectionControls(connectedDeviceAddress, deviceRoute) }
+    }
+
     if (deviceRoute.supportsAnc) {
         item {
-            Card(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)
-            ) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 Column {
                     AncSwitch(
                         ancStatus = ancMode,
@@ -333,9 +332,7 @@ private fun LazyListScope.podControlItems(
 
     if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREECLIP) {
         item {
-            Card(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 FreeClipControls(address = connectedDeviceAddress)
             }
         }
@@ -351,9 +348,7 @@ private fun LazyListScope.podControlItems(
         deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS5I
     ) {
         item {
-            Card(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 FreeBuds5Controls(
                     address = connectedDeviceAddress,
                     route = deviceRoute,
@@ -364,9 +359,7 @@ private fun LazyListScope.podControlItems(
 
     if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEARC) {
         item {
-            Card(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 FreeArcControls(address = connectedDeviceAddress)
             }
         }
@@ -374,9 +367,7 @@ private fun LazyListScope.podControlItems(
 
     if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS7I) {
         item {
-            Card(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 FreeBuds7iControls(address = connectedDeviceAddress)
             }
         }
@@ -384,7 +375,7 @@ private fun LazyListScope.podControlItems(
 
     if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS7) {
         item {
-            Card(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 moe.chenxy.huaweipods.ui.components.FreeBuds7Controls(connectedDeviceAddress)
             }
         }
@@ -392,7 +383,7 @@ private fun LazyListScope.podControlItems(
 
     if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS6) {
         item {
-            Card(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 moe.chenxy.huaweipods.ui.components.FreeBuds6Controls(connectedDeviceAddress)
             }
         }
@@ -400,9 +391,7 @@ private fun LazyListScope.podControlItems(
 
     if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5) {
         item {
-            Card(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 FreeBudsPro5Controls(address = connectedDeviceAddress)
             }
         }
@@ -410,9 +399,7 @@ private fun LazyListScope.podControlItems(
 
     if (deviceRoute.isFreeBuds4Series) {
         item {
-            Card(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 FreeBuds4eControls(address = connectedDeviceAddress, route = deviceRoute)
             }
         }
@@ -422,9 +409,7 @@ private fun LazyListScope.podControlItems(
         deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS_SE4_ANC
     ) {
         item {
-            Card(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 FreeBuds6iControls(
                     address = connectedDeviceAddress,
                     route = deviceRoute,
@@ -443,31 +428,32 @@ private fun LazyListScope.podControlItems(
         deviceRoute != HuaweiDeviceRoute.HUAWEI_FREEBUDS7
     ) {
         item {
-            Card(
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
-            ) {
-                LowLatencyControl(
-                    address = connectedDeviceAddress,
-                    route = deviceRoute,
-                )
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Column {
+                    if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS6I) {
+                        PodConnectionControls(connectedDeviceAddress, deviceRoute)
+                    }
+                    LowLatencyControl(
+                        address = connectedDeviceAddress,
+                        route = deviceRoute,
+                    )
+                }
             }
         }
     }
 
     if (gestureControlEnabled) {
         item {
-            Card(
-                modifier = Modifier.padding(horizontal = 12.dp)
-            ) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 GestureDropdownPreference(
                     title = stringResource(R.string.gesture_left_double_tap),
                     selectedAction = leftGestureAction,
-                    onActionChange = { onGestureActionChange(HuaweiGestureSide.LEFT, it) },
+                    onActionChange = { action, done -> onGestureActionChange(HuaweiGestureSide.LEFT, action, done) },
                 )
                 GestureDropdownPreference(
                     title = stringResource(R.string.gesture_right_double_tap),
                     selectedAction = rightGestureAction,
-                    onActionChange = { onGestureActionChange(HuaweiGestureSide.RIGHT, it) },
+                    onActionChange = { action, done -> onGestureActionChange(HuaweiGestureSide.RIGHT, action, done) },
                 )
             }
         }
@@ -475,7 +461,7 @@ private fun LazyListScope.podControlItems(
 
     if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO) {
         item {
-            Card(modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp)) {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 FreeBudsProControls(connectedDeviceAddress)
             }
         }
@@ -484,100 +470,28 @@ private fun LazyListScope.podControlItems(
             HuaweiGestureControls(
                 route = deviceRoute,
                 address = connectedDeviceAddress,
-                modifier = Modifier.padding(horizontal = 12.dp, vertical = 12.dp),
+                modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp),
             )
         }
     }
 
     item {
-        androidx.compose.foundation.layout.Spacer(modifier = Modifier.height(bottomContentPadding))
+        Spacer(Modifier.height((bottomContentPadding - 12.dp).coerceAtLeast(0.dp)))
     }
 }
 @Composable
 private fun GestureDropdownPreference(
     title: String,
     selectedAction: HuaweiGestureAction,
-    onActionChange: (HuaweiGestureAction) -> Unit,
+    onActionChange: (HuaweiGestureAction, (Boolean) -> Unit) -> Unit,
 ) {
-    var showDialog by remember { mutableStateOf(false) }
-    val actions = HuaweiGestureAction.all
-    val selectedLabel = stringResource(selectedAction.labelRes())
-
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.Button) { showDialog = true }
-            .padding(horizontal = 24.dp, vertical = 16.dp),
-    ) {
-        Text(
-            text = title,
-            color = MiuixTheme.colorScheme.onSurface,
-            style = MiuixTheme.textStyles.headline1,
-        )
-        Text(
-            text = selectedLabel,
-            color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
-            style = MiuixTheme.textStyles.body2,
-            modifier = Modifier.padding(top = 2.dp),
-        )
-    }
-
-    OverlayDialog(
+    FreeBuds7iChoicePreference(
         title = title,
-        summary = selectedLabel,
-        show = showDialog,
-        onDismissRequest = { showDialog = false },
-    ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(bottom = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
-        ) {
-            actions.forEach { action ->
-                val label = stringResource(action.labelRes())
-                GestureActionRow(
-                    label = label,
-                    selected = action == selectedAction,
-                    onClick = {
-                        showDialog = false
-                        if (action != selectedAction) {
-                            onActionChange(action)
-                        }
-                    },
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun GestureActionRow(
-    label: String,
-    selected: Boolean,
-    onClick: () -> Unit,
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(role = Role.RadioButton, onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        Text(
-            text = label,
-            color = MiuixTheme.colorScheme.onSurface,
-            style = MiuixTheme.textStyles.headline1,
-            modifier = Modifier.weight(1f),
-        )
-        Spacer(Modifier.width(12.dp))
-        Checkbox(
-            state = ToggleableState(selected),
-            onClick = onClick,
-        )
-    }
+        selected = selectedAction,
+        values = HuaweiGestureAction.all,
+        label = { stringResource(it.labelRes()) },
+        onSelected = onActionChange,
+    )
 }
 
 private fun HuaweiGestureAction.labelRes(): Int = when (this) {

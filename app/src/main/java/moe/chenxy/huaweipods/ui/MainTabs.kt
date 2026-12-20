@@ -379,7 +379,7 @@ private fun EarphonesTabShell(
         topBar = {
             if (!isLandscapeDetail) {
                 TopAppBar(
-                    title = mainTitle.ifEmpty { stringResource(R.string.pod_info) },
+                    title = mainTitle.removePrefix("HUAWEI ").ifBlank { stringResource(R.string.pod_info) },
                     largeTitle = mainTitle.ifEmpty { stringResource(R.string.pod_info) },
                     scrollBehavior = scrollBehavior,
                     navigationIcon = {

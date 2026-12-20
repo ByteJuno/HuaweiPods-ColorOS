@@ -302,4 +302,9 @@
     <string name="changelog_download_version">Download &amp; install</string>
     <string name="changelog_view_release">Release page</string>
     <string name="changelog_refresh">Refresh</string>
+    <string name="settings_general">General</string>
+    <string name="settings_notifications">Notifications and reminders</string>
+    <string name="settings_controls">System integration and pop-ups</string>
+    <string name="settings_actions">Tap actions</string>
+    <string name="settings_l2hc">L2HC codec</string>
 </resources>

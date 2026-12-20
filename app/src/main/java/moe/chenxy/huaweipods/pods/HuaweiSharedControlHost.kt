@@ -23,6 +23,7 @@ internal object HuaweiSharedControlHost {
         writeLowLatencyVerified: (Boolean, () -> Boolean, (FreeClip2LowLatencyResult) -> Unit) -> Unit =
             { _, _, complete -> complete(FreeClip2LowLatencyResult(null, false)) },
         write7iSpatial: (FreeClip2SpatialAudioMode, Long, (FreeClip2SpatialAudioMode?) -> Unit) -> Unit,
+        onEqualizerConfirmed: (HuaweiEqualizerState) -> Unit = {},
         stillCurrent: () -> Boolean,
     ) {
         val nonce = intent.getStringExtra("nonce")
@@ -43,6 +44,10 @@ internal object HuaweiSharedControlHost {
                 if (stillCurrent() && response != null) putExtra("response", response)
                 addFlags(Intent.FLAG_RECEIVER_FOREGROUND)
             })
+        }
+        if (operation == HuaweiSharedControlPolicy.CODEC_READ) {
+            if (!route.isSupported || !stillCurrent()) return reply(null)
+            return reply(currentA2dpCodec(context, device)?.encodeToByteArray())
         }
         val deadline = intent.getLongExtra("deadline_elapsed", -1L)
         val now = SystemClock.elapsedRealtime()
@@ -108,16 +113,26 @@ internal object HuaweiSharedControlHost {
                     HuaweiSharedControlPolicy.verifiedResponse(operation, it, presetId, enabled, name, gains)
                 },
                 onComplete = { if (!it) reply(null) },
-                onResponse = {
-                    reply(it.takeIf { response ->
-                        HuaweiSharedControlPolicy.verifiedResponse(operation, response, presetId, enabled, name, gains)
-                    })
+                onResponse = { response ->
+                    val confirmed = response.takeIf {
+                        HuaweiSharedControlPolicy.verifiedResponse(operation, it, presetId, enabled, name, gains)
+                    }
+                    reply(confirmed)
+                    if (confirmed != null && route == HuaweiDeviceRoute.HUAWEI_FREEBUDS6I &&
+                        (operation == HuaweiSharedControlPolicy.EQ_PRESET ||
+                            operation == HuaweiSharedControlPolicy.EQ_CUSTOM) && stillCurrent()
+                    ) {
+                        HuaweiEqualizerCodec.parseState(confirmed)?.let(onEqualizerConfirmed)
+                    }
                 },
             )
         }
-        if (operation == HuaweiSharedControlPolicy.EQ_READ || operation == HuaweiSharedControlPolicy.WIND_READ) {
+        if (HuaweiSharedControlPolicy.isRead(operation)) {
             readState()
         } else {
+            if (!stillCurrent() || ((operation == HuaweiSharedControlPolicy.QUALITY_SET ||
+                    operation == HuaweiSharedControlPolicy.DUAL_SET) && !intent.hasExtra("enabled"))
+            ) return reply(null)
             val packet = HuaweiSharedControlPolicy.write(route, operation, presetId, name, gains, enabled)
             if (packet == null) {
                 reply(null)

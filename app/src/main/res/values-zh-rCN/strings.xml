@@ -303,4 +303,9 @@
     <string name="changelog_download_version">下载并安装</string>
     <string name="changelog_view_release">发布页</string>
     <string name="changelog_refresh">刷新</string>
+    <string name="settings_general">通用</string>
+    <string name="settings_notifications">通知与提醒</string>
+    <string name="settings_controls">系统联动与弹窗</string>
+    <string name="settings_actions">点击操作</string>
+    <string name="settings_l2hc">L2HC 编码</string>
 </resources>
