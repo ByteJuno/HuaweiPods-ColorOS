@@ -13,9 +13,9 @@ import android.os.HandlerThread
 import android.util.Log
 import android.view.Surface
 import android.view.TextureView
-import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
+import moe.chenxy.huaweipods.smartaudio.PodAnimationMediaSource
 import moe.chenxy.huaweipods.smartaudio.PodAnimationPlaylist
 
 /** 用 TextureView 合成华为左右分屏透明视频，可随 Compose 卡片一起裁剪与淡出。 */
@@ -48,7 +48,12 @@ internal class PodAnimationView(
     override fun onSurfaceTextureAvailable(texture: SurfaceTexture, width: Int, height: Int) {
         release()
         val currentGeneration = generation
-        renderer = AnimationRenderer(texture, width, height, playlist,
+        renderer = AnimationRenderer(
+            context.applicationContext ?: context,
+            texture,
+            width,
+            height,
+            playlist,
             onReady = { post { if (generation == currentGeneration) onReady() } },
             onFailure = { post { if (generation == currentGeneration) onFailure() } },
         ).also { it.setPlaying(playing) }
@@ -68,6 +73,7 @@ internal class PodAnimationView(
 }
 
 private class AnimationRenderer(
+    private val appContext: Context,
     private val outputTexture: SurfaceTexture,
     private var width: Int,
     private var height: Int,
@@ -92,8 +98,8 @@ private class AnimationRenderer(
     private var firstFrame = true
     private var hasFrame = false
     private var videoAspect = 1f
-    private var opening = false
-    private var durationMs = 0
+    private var videoWidth = 1920f
+    private var videoHeight = 1006f
     private val transform = FloatArray(16).also { Matrix.setIdentityM(it, 0) }
     private val vertices = ByteBuffer.allocateDirect(16 * 4).order(ByteOrder.nativeOrder())
         .asFloatBuffer().apply {
@@ -116,6 +122,7 @@ private class AnimationRenderer(
     fun resize(newWidth: Int, newHeight: Int) = dispatch {
         width = newWidth
         height = newHeight
+        runCatching { outputTexture.setDefaultBufferSize(newWidth, newHeight) }
         if (hasFrame) drawFrame()
     }
 
@@ -176,29 +183,44 @@ private class AnimationRenderer(
         decoderSurface = Surface(decoderTexture)
     }
 
-    private fun open(file: File, looping: Boolean) {
+    private fun open(source: PodAnimationMediaSource, looping: Boolean) {
         prepared = false
-        opening = playlist.loop != null && file == playlist.opening
-        durationMs = 0
         player?.release()
         player = MediaPlayer().also { media ->
-            media.setDataSource(file.absolutePath)
+            when (source) {
+                is PodAnimationMediaSource.LocalFile -> media.setDataSource(source.file.absolutePath)
+                is PodAnimationMediaSource.ContentUri -> {
+                    appContext.contentResolver.openAssetFileDescriptor(source.uri, "r")?.use { afd ->
+                        if (afd.declaredLength < 0L) {
+                            media.setDataSource(afd.fileDescriptor)
+                        } else {
+                            media.setDataSource(afd.fileDescriptor, afd.startOffset, afd.declaredLength)
+                        }
+                    } ?: error("Animation URI unavailable: ${source.uri}")
+                }
+            }
             media.setSurface(decoderSurface)
             media.setVolume(0f, 0f)
             media.isLooping = looping
             media.setOnPreparedListener { guarded {
                 prepared = true
-                durationMs = media.duration
                 if (playing) media.start()
             } }
-            media.setOnVideoSizeChangedListener { _, videoWidth, videoHeight ->
-                if (videoWidth > 0 && videoHeight > 0) {
-                    videoAspect = videoWidth.toFloat() / (if (playlist.transparent) 2f else 1f) / videoHeight
+            media.setOnVideoSizeChangedListener { _, vw, vh ->
+                guarded {
+                    if (vw > 0 && vh > 0) {
+                        videoWidth = vw.toFloat()
+                        videoHeight = vh.toFloat()
+                        videoAspect = videoWidth / (if (playlist.transparent) 2f else 1f) / videoHeight
+                        if (hasFrame) drawFrame()
+                    }
                 }
             }
-            media.setOnCompletionListener { guarded {
-                playlist.loop?.let { open(it, looping = true) }
-            } }
+            if (!looping) {
+                media.setOnCompletionListener { guarded {
+                    playlist.loop?.let { open(it, looping = true) }
+                } }
+            }
             media.setOnErrorListener { _, what, extra ->
                 guarded { error("MediaPlayer error $what/$extra") }
                 true
@@ -211,15 +233,11 @@ private class AnimationRenderer(
         GLES20.glViewport(0, 0, width, height)
         GLES20.glClearColor(0f, 0f, 0f, 0f)
         GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
-        // 入场保留完整运动范围，再平滑收拢到循环画面，避免切换素材时大小突变。
-        val progress = if (opening && prepared && durationMs > 0)
-            (player!!.currentPosition.toFloat() / durationMs).coerceIn(0f, 1f) else 1f
-        val zoom = progress * progress * (3f - 2f * progress)
         val crop = playlist.contentBounds
-        val cropLeft = crop.left * zoom
-        val cropBottom = (1f - crop.bottom) * zoom
-        val cropWidth = 1f + (crop.width() - 1f) * zoom
-        val cropHeight = 1f + (crop.height() - 1f) * zoom
+        val cropLeft = crop.left
+        val cropBottom = 1f - crop.bottom
+        val cropWidth = crop.width()
+        val cropHeight = crop.height()
         val aspect = videoAspect * cropWidth / cropHeight
         val fitWidth = minOf(width.toFloat(), height * aspect).toInt().coerceAtLeast(1)
         val fitHeight = minOf(height.toFloat(), width / aspect).toInt().coerceAtLeast(1)
@@ -231,6 +249,8 @@ private class AnimationRenderer(
         GLES20.glUniform1f(GLES20.glGetUniformLocation(program, "uSplitAlpha"), if (playlist.transparent) 1f else 0f)
         GLES20.glUniform4f(GLES20.glGetUniformLocation(program, "uContentBounds"),
             cropLeft, cropBottom, cropWidth, cropHeight)
+        GLES20.glUniform2f(GLES20.glGetUniformLocation(program, "uTexelSize"),
+            1f / videoWidth.coerceAtLeast(1f), 1f / videoHeight.coerceAtLeast(1f))
         GLES20.glUniformMatrix4fv(GLES20.glGetUniformLocation(program, "uTransform"), 1, false, transform, 0)
         val position = GLES20.glGetAttribLocation(program, "aPosition")
         val coordinates = GLES20.glGetAttribLocation(program, "aTexCoord")
@@ -273,20 +293,42 @@ private class AnimationRenderer(
         try {
             fragment = shader(GLES20.GL_FRAGMENT_SHADER, """
                 #extension GL_OES_EGL_image_external : require
+                #ifdef GL_FRAGMENT_PRECISION_HIGH
+                precision highp float;
+                #else
                 precision mediump float;
+                #endif
                 varying vec2 vTexCoord;
                 uniform samplerExternalOES uTexture;
                 uniform mat4 uTransform;
                 uniform float uSplitAlpha;
                 uniform vec4 uContentBounds;
+                uniform vec2 uTexelSize;
+                vec3 sampleColor(vec2 preUv) {
+                    vec2 colorUv = (uTransform * vec4(preUv, 0.0, 1.0)).xy;
+                    return texture2D(uTexture, colorUv).rgb;
+                }
                 void main() {
                     vec2 uv = uContentBounds.xy + vTexCoord * uContentBounds.zw;
                     float colorX = mix(uv.x, uv.x * 0.5, uSplitAlpha);
-                    vec2 colorUv = (uTransform * vec4(colorX, uv.y, 0.0, 1.0)).xy;
+                    float colorMinX = uTexelSize.x * 0.5;
+                    float colorMaxX = mix(1.0 - uTexelSize.x * 0.5, 0.5 - uTexelSize.x, uSplitAlpha);
+                    float minY = uTexelSize.y * 0.5;
+                    float maxY = 1.0 - uTexelSize.y * 0.5;
+                    vec2 centerPre = vec2(clamp(colorX, colorMinX, colorMaxX), clamp(uv.y, minY, maxY));
+                    vec3 c = sampleColor(centerPre);
+                    vec3 n = sampleColor(vec2(centerPre.x, clamp(centerPre.y + uTexelSize.y, minY, maxY)));
+                    vec3 s = sampleColor(vec2(centerPre.x, clamp(centerPre.y - uTexelSize.y, minY, maxY)));
+                    vec3 w = sampleColor(vec2(clamp(centerPre.x - uTexelSize.x, colorMinX, colorMaxX), centerPre.y));
+                    vec3 e = sampleColor(vec2(clamp(centerPre.x + uTexelSize.x, colorMinX, colorMaxX), centerPre.y));
+                    vec3 lo = min(c, min(min(n, s), min(w, e)));
+                    vec3 hi = max(c, max(max(n, s), max(w, e)));
+                    vec3 avg = (n + s + w + e) * 0.25;
+                    vec3 sharp = clamp(c + (c - avg) * 0.75, lo, hi);
                     vec2 alphaUv = (uTransform * vec4(uv.x * 0.5 + 0.5, uv.y, 0.0, 1.0)).xy;
-                    vec3 color = texture2D(uTexture, colorUv).rgb;
                     float alpha = mix(1.0, texture2D(uTexture, alphaUv).r, uSplitAlpha);
-                    gl_FragColor = vec4(color * alpha, alpha);
+                    vec3 outRgb = mix(sharp, min(sharp, vec3(alpha)), uSplitAlpha);
+                    gl_FragColor = vec4(outRgb, alpha);
                 }
             """.trimIndent())
             GLES20.glAttachShader(result, vertex)

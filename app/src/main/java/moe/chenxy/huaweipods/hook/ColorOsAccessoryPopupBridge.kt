@@ -30,6 +30,8 @@ internal object ColorOsAccessoryPopupBridge {
         "com.heytap.accessory.plugin.discovery.DialogParams\$DrawableDes"
     private val SAFE_IMAGE_FILE_NAME = Regex("[A-Za-z0-9._-]+")
     private val SAFE_DRAWABLE_NAME = Regex("[a-z0-9_]+")
+    private val SAFE_BLUETOOTH_ADDRESS = Regex("([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}")
+    private val SAFE_ROUTE_NAME = Regex("HUAWEI_[A-Z0-9_]+")
     internal const val POPUP_IMAGE_DRAWABLE_ID = 0x7f0e7a11
 
     // ColorOS treats 1/2 as updates to an already visible card and filters them when there
@@ -47,6 +49,8 @@ internal object ColorOsAccessoryPopupBridge {
         batteryText: String,
         imageFileName: String?,
         fallbackDrawableName: String? = null,
+        deviceAddress: String? = null,
+        deviceRouteName: String? = null,
     ): Boolean = runCatching {
         val dialogIntent = dialogIntentFactory(
             context,
@@ -54,6 +58,8 @@ internal object ColorOsAccessoryPopupBridge {
             batteryText,
             imageFileName,
             fallbackDrawableName,
+            deviceAddress,
+            deviceRouteName,
         )
         checkNotNull(context.startService(dialogIntent(DIALOG_TYPE_NEW_CONNECTION))) {
             "ColorOS SceneService did not accept the popup request"
@@ -82,6 +88,8 @@ internal object ColorOsAccessoryPopupBridge {
         batteryText: String,
         imageFileName: String?,
         fallbackDrawableName: String? = null,
+        deviceAddress: String? = null,
+        deviceRouteName: String? = null,
     ): Boolean = runCatching {
         val dialogIntent = dialogIntentFactory(
             context,
@@ -89,6 +97,8 @@ internal object ColorOsAccessoryPopupBridge {
             batteryText,
             imageFileName,
             fallbackDrawableName,
+            deviceAddress,
+            deviceRouteName,
         )
         context.startService(dialogIntent(DIALOG_TYPE_CONNECTED_UPDATE)) != null
     }.onFailure {
@@ -101,6 +111,8 @@ internal object ColorOsAccessoryPopupBridge {
         batteryText: String,
         imageFileName: String?,
         fallbackDrawableName: String?,
+        deviceAddress: String?,
+        deviceRouteName: String?,
     ): (Int) -> Intent {
         val classLoader = accessoryClassLoader(context)
         val paramsClass = Class.forName(DIALOG_PARAMS, true, classLoader)
@@ -112,7 +124,10 @@ internal object ColorOsAccessoryPopupBridge {
 
         // Marker consumed by ColorOsAccessoryFrameworkHook. The vendor renderer safely falls
         // back to its host resources when this package is not an installed PantaConnect plugin.
-        setString("setPackageName", popupMarkerPackageName(imageFileName, fallbackDrawableName))
+        setString(
+            "setPackageName",
+            popupMarkerPackageName(imageFileName, fallbackDrawableName, deviceAddress, deviceRouteName),
+        )
         setString("setTitle", deviceName)
         setString("setContinueButton", "完成")
         setString("setNotificationTile", deviceName)
@@ -165,16 +180,23 @@ internal object ColorOsAccessoryPopupBridge {
         get() = 0
 
     /**
-     * 卡片包名兼作跨进程标记：`应用 ID|缓存图片文件名|型号内置图资源名`。文件名与资源名分别
-     * 校验，快速设备连接进程只会读取本模块 Provider 中的文件或本模块 APK 中的 drawable。
+     * 卡片包名兼作跨进程标记：`应用 ID|缓存图片文件名|型号内置图资源名[|MAC 地址|路由名]`。
+     * 文件名、资源名、MAC 地址与路由名分别校验，快速设备连接进程只会读取本模块 Provider
+     * 中的文件或本模块 APK 中的 drawable。
      */
     internal fun popupMarkerPackageName(
         imageFileName: String?,
         fallbackDrawableName: String? = null,
+        deviceAddress: String? = null,
+        deviceRouteName: String? = null,
     ): String {
         val image = imageFileName?.takeIf(SAFE_IMAGE_FILE_NAME::matches).orEmpty()
         val fallback = fallbackDrawableName?.takeIf(SAFE_DRAWABLE_NAME::matches).orEmpty()
+        val address = deviceAddress?.trim()?.uppercase()?.takeIf(SAFE_BLUETOOTH_ADDRESS::matches).orEmpty()
+        val route = deviceRouteName?.trim()?.takeIf(SAFE_ROUTE_NAME::matches).orEmpty()
         return when {
+            address.isNotEmpty() && route.isNotEmpty() ->
+                "${BuildConfig.APPLICATION_ID}|$image|$fallback|$address|$route"
             fallback.isNotEmpty() -> "${BuildConfig.APPLICATION_ID}|$image|$fallback"
             image.isNotEmpty() -> "${BuildConfig.APPLICATION_ID}|$image"
             else -> BuildConfig.APPLICATION_ID
@@ -190,6 +212,12 @@ internal object ColorOsAccessoryPopupBridge {
 
     internal fun popupFallbackDrawableFromMarker(packageName: String?): String? =
         markerParts(packageName)?.getOrNull(1)?.takeIf(SAFE_DRAWABLE_NAME::matches)
+
+    internal fun popupDeviceAddressFromMarker(packageName: String?): String? =
+        markerParts(packageName)?.getOrNull(2)?.uppercase()?.takeIf(SAFE_BLUETOOTH_ADDRESS::matches)
+
+    internal fun popupDeviceRouteFromMarker(packageName: String?): String? =
+        markerParts(packageName)?.getOrNull(3)?.takeIf(SAFE_ROUTE_NAME::matches)
 
     private fun markerParts(packageName: String?): List<String>? = packageName
         ?.takeIf { it.startsWith("${BuildConfig.APPLICATION_ID}|") }

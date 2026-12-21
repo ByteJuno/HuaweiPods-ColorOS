@@ -127,10 +127,64 @@ class OfficialSmartAudioArchiveTest {
     }
 
     @Test
+    fun `extracts unprefixed Eyewear 2 animation filenames and prefers ear prefixed ones`() {
+        val video = byteArrayOf(0, 0, 0, 16) + "ftypisom".toByteArray() + ByteArray(4)
+        val eyewear2 = OfficialSmartAudioArchive.extract(
+            zipOf(
+                "iv_device_logo.png" to validPng,
+                "detect_overlap.mp4" to video,
+                "detect_overlap_dark.mp4" to video,
+                "connected_success_overlap_repeat.mp4" to video,
+                "connected_success_overlap_repeat_dark.mp4" to video,
+            ),
+            temporaryFolder.newFolder("eyewear2"),
+            includeAnimations = true,
+        )
+        assertEquals(setOf("opening", "opening_dark", "loop", "loop_dark"), eyewear2.animations.keys)
+
+        val prefixed = OfficialSmartAudioArchive.extract(
+            zipOf(
+                "iv_device_logo.png" to validPng,
+                "ear_detect_overlap.mp4" to video,
+                "detect_overlap.mp4" to ByteArray(32),
+            ),
+            temporaryFolder.newFolder("prefer-ear"),
+            includeAnimations = true,
+        )
+        assertEquals(setOf("opening"), prefixed.animations.keys)
+    }
+
+    @Test
+    fun `connected popup selects seamless loop slot and respects dark opaque safety`() {
+        val all = setOf("opening", "loop", "opening_dark", "loop_dark")
+        assertEquals("loop", OfficialPodAnimationCache.selectConnectedSlot(all, transparent = true, dark = false))
+        assertEquals("loop", OfficialPodAnimationCache.selectConnectedSlot(all, transparent = false, dark = false))
+        assertEquals("loop_dark", OfficialPodAnimationCache.selectConnectedSlot(all, transparent = true, dark = true))
+        assertEquals("loop_dark", OfficialPodAnimationCache.selectConnectedSlot(all, transparent = false, dark = true))
+
+        val lightOnly = setOf("opening", "loop")
+        assertEquals("loop", OfficialPodAnimationCache.selectConnectedSlot(lightOnly, transparent = true, dark = true))
+        assertNull(OfficialPodAnimationCache.selectConnectedSlot(lightOnly, transparent = false, dark = true))
+
+        val openingOnly = setOf("opening")
+        assertEquals("opening", OfficialPodAnimationCache.selectConnectedSlot(openingOnly, transparent = true, dark = false))
+        assertEquals("opening", OfficialPodAnimationCache.selectConnectedSlot(openingOnly, transparent = true, dark = true))
+        assertNull(OfficialPodAnimationCache.selectConnectedSlot(openingOnly, transparent = false, dark = true))
+
+        assertEquals(
+            "opening_dark",
+            OfficialPodAnimationCache.selectConnectedSlot(setOf("opening", "opening_dark"), transparent = false, dark = true),
+        )
+    }
+
+    @Test
     fun `legacy full frame and modern alpha split videos use distinct formats`() {
         assertEquals(false, OfficialPodAnimationPolicy.isTransparent("000027"))
+        assertEquals(false, OfficialPodAnimationPolicy.isTransparent("000159"))
         assertEquals(true, OfficialPodAnimationPolicy.isTransparent("000173"))
         assertEquals(true, OfficialPodAnimationPolicy.isTransparent("000153"))
+        assertEquals(true, OfficialPodAnimationPolicy.isTransparent("000185"))
+        assertEquals(true, OfficialPodAnimationPolicy.isTransparent("000187"))
         assertNull(OfficialPodAnimationPolicy.isTransparent("FFFFFF"))
     }
 

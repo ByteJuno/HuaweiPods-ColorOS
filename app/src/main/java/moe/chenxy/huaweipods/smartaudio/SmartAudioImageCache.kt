@@ -107,15 +107,29 @@ internal object SmartAudioImageCache {
     fun resumePending(context: Context) {
         val appContext = context.applicationContext ?: context
         val prefs = appContext.getSharedPreferences(ConfigManager.PREFS_NAME, Context.MODE_PRIVATE)
-        val identities = PodImagePrefs.latestCloudIdentities(prefs)
+        val seen = mutableSetOf<String>()
+        val identities = buildList {
+            PodImagePrefs.latestCloudIdentities(prefs).forEach { stored ->
+                if (seen.add(stored.address.uppercase())) {
+                    add(Triple(stored.address, stored.modelId, stored.subModelId))
+                }
+            }
+            PodImagePrefs.load(prefs).forEach { earphone ->
+                val modelId = earphone.cloudModelId
+                val subModelId = earphone.cloudSubModelId
+                if (!modelId.isNullOrBlank() && !subModelId.isNullOrBlank() && seen.add(earphone.address.uppercase())) {
+                    add(Triple(earphone.address, modelId, subModelId))
+                }
+            }
+        }
         if (identities.isNotEmpty()) {
             Log.i(TAG, "Resuming ${identities.size} stored official image identities")
         }
-        identities.forEach { stored ->
+        identities.forEach { (address, modelId, subModelId) ->
             SmartAudioResourceIdentityPolicy.normalize(
-                address = stored.address,
-                modelId = stored.modelId,
-                subModelId = stored.subModelId,
+                address = address,
+                modelId = modelId,
+                subModelId = subModelId,
             )?.let { request(appContext, it) }
         }
     }
@@ -230,9 +244,7 @@ internal object SmartAudioImageCache {
         )
     }
 
-    private fun wantsAnimations(context: Context): Boolean = context
-        .getSharedPreferences(ConfigManager.PREFS_NAME, Context.MODE_PRIVATE)
-        .getBoolean(ConfigManager.PREF_KEY_BOTTOM_POPUP_ENABLED, false)
+    private fun wantsAnimations(@Suppress("UNUSED_PARAMETER") context: Context): Boolean = true
 
     /**
      * 华为部分眼镜主图是大方图中间的一条窄内容；只对这种极端透明留白做裁边，

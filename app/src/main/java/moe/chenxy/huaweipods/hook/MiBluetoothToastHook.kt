@@ -116,6 +116,7 @@ private data class ColorOsLiveConnectionCard(
     val imageFileName: String?,
     val fallbackDrawableName: String?,
     val batteryText: String,
+    val deviceRouteName: String,
 )
 
 private fun isChineseLocale(): Boolean =
@@ -550,6 +551,8 @@ object MiBluetoothToastHook : HookContext() {
                     batteryText = batteryText,
                     imageFileName = card.imageFileName,
                     fallbackDrawableName = card.fallbackDrawableName,
+                    deviceAddress = address,
+                    deviceRouteName = card.deviceRouteName,
                 )
             ) {
                 liveConnectionCards[address] = card.copy(batteryText = batteryText)
@@ -642,6 +645,8 @@ object MiBluetoothToastHook : HookContext() {
                     batteryText = batteryText,
                     imageFileName = imageFileName,
                     fallbackDrawableName = fallbackDrawableName,
+                    deviceAddress = address,
+                    deviceRouteName = deviceRoute.name,
                 )
             ) {
                 liveConnectionCards[address] = ColorOsLiveConnectionCard(
@@ -650,6 +655,7 @@ object MiBluetoothToastHook : HookContext() {
                     imageFileName = imageFileName,
                     fallbackDrawableName = fallbackDrawableName,
                     batteryText = batteryText,
+                    deviceRouteName = deviceRoute.name,
                 )
                 Log.i("HuaweiPods", "ColorOS official accessory popup requested route=$deviceRoute")
             } else {

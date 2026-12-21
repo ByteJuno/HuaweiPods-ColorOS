@@ -77,6 +77,34 @@ class ColorOsAccessoryFrameworkHookTest {
     }
 
     @Test
+    fun `popup marker encodes validated device address and route and rejects invalid values`() {
+        val marker = ColorOsAccessoryPopupBridge.popupMarkerPackageName(
+            imageFileName = "freeclip_box.png",
+            fallbackDrawableName = "img_box",
+            deviceAddress = "30:a9:98:cb:c4:54",
+            deviceRouteName = "HUAWEI_FREECLIP",
+        )
+        assertEquals(
+            "${BuildConfig.APPLICATION_ID}|freeclip_box.png|img_box|30:A9:98:CB:C4:54|HUAWEI_FREECLIP",
+            marker,
+        )
+        assertEquals("30:A9:98:CB:C4:54", ColorOsAccessoryPopupBridge.popupDeviceAddressFromMarker(marker))
+        assertEquals("HUAWEI_FREECLIP", ColorOsAccessoryPopupBridge.popupDeviceRouteFromMarker(marker))
+
+        val invalid = ColorOsAccessoryPopupBridge.popupMarkerPackageName(
+            imageFileName = "freeclip_box.png",
+            fallbackDrawableName = "img_box",
+            deviceAddress = "not-a-mac",
+            deviceRouteName = "../bad",
+        )
+        assertEquals("${BuildConfig.APPLICATION_ID}|freeclip_box.png|img_box", invalid)
+        assertNull(ColorOsAccessoryPopupBridge.popupDeviceAddressFromMarker(invalid))
+        assertNull(ColorOsAccessoryPopupBridge.popupDeviceRouteFromMarker(invalid))
+        assertNull(ColorOsAccessoryPopupBridge.popupDeviceAddressFromMarker("${BuildConfig.APPLICATION_ID}|a|b|ZZ:ZZ:ZZ:ZZ:ZZ:ZZ|HUAWEI_FREECLIP"))
+        assertNull(ColorOsAccessoryPopupBridge.popupDeviceRouteFromMarker("${BuildConfig.APPLICATION_ID}|a|b|30:A9:98:CB:C4:54|OTHER_ROUTE"))
+    }
+
+    @Test
     fun `parses obfuscated BaseViewData protobuf wire bytes for plugin package and title`() {
         val marker = ColorOsAccessoryPopupBridge.popupMarkerPackageName(
             "30_A9_98_CB_C4_54_00014B_13_box.png",

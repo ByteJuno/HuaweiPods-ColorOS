@@ -92,7 +92,8 @@ class BottomPopupActivity : ComponentActivity() {
         popupSession = initial
 
         setContent {
-            val colorSchemeMode = when (prefs.getInt("theme_mode", 0)) {
+            val themeMode = prefs.getInt("theme_mode", 0)
+            val colorSchemeMode = when (themeMode) {
                 1 -> ColorSchemeMode.Light
                 2 -> ColorSchemeMode.Dark
                 else -> ColorSchemeMode.System
@@ -104,6 +105,7 @@ class BottomPopupActivity : ComponentActivity() {
                     key(session.id) {
                         BottomPopupContent(
                             session = session,
+                            themeMode = themeMode,
                             onFinish = { finishSession(session) },
                         )
                     }
@@ -133,18 +135,24 @@ class BottomPopupActivity : ComponentActivity() {
 }
 
 private const val STATE_SESSION_ID = "bottom_popup_authorized_session_id"
-private const val AUTO_DISMISS_MS = 6000L
+private const val AUTO_DISMISS_MS = 9000L
 private const val ANIM_MS = 280
 
 @SuppressLint("UnspecifiedRegisterReceiverFlag")
 @androidx.compose.runtime.Composable
 private fun BottomPopupContent(
     session: BottomPopupSession,
+    themeMode: Int,
     onFinish: () -> Unit,
 ) {
     val target = session.target
     val context = LocalContext.current
-    val isDark = isSystemInDarkTheme()
+    val systemDark = isSystemInDarkTheme()
+    val isDark = when (themeMode) {
+        1 -> false
+        2 -> true
+        else -> systemDark
+    }
     val cardColor = MiuixTheme.colorScheme.surface
 
     var visible by remember { mutableStateOf(false) }

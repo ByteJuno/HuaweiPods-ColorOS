@@ -9,9 +9,13 @@ import moe.chenxy.huaweipods.pods.HuaweiDeviceInfoRoutePolicy
  */
 internal object OfficialImageCatalogPolicy {
     private const val FREEBUDS3_LEGACY_MODEL_ID = "000027"
+    private const val FREECLIP_MODEL_ID = "00014B"
+    private const val FREEBUDS_PRO4_MODEL_ID = "000157"
 
     fun modelIdForRoute(route: HuaweiDeviceRoute): String? = when (route) {
         HuaweiDeviceRoute.HUAWEI_FREEBUDS3 -> FREEBUDS3_LEGACY_MODEL_ID
+        HuaweiDeviceRoute.HUAWEI_FREECLIP -> FREECLIP_MODEL_ID
+        HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO4 -> FREEBUDS_PRO4_MODEL_ID
         else -> HuaweiDeviceInfoRoutePolicy.modelIdForRoute(route)
     }
 }

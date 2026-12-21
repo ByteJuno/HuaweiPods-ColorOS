@@ -15,7 +15,9 @@ import moe.chenxy.huaweipods.HuaweiPodsApp
 import moe.chenxy.huaweipods.R
 import moe.chenxy.huaweipods.hook.ColorOsWidgetIconSpec
 import moe.chenxy.huaweipods.pods.HuaweiDeviceInfoRoutePolicy
+import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
 import moe.chenxy.huaweipods.smartaudio.OfficialImageIdentityBridge
+import moe.chenxy.huaweipods.smartaudio.OfficialPodAnimationCache
 import moe.chenxy.huaweipods.smartaudio.SmartAudioImageCache
 import moe.chenxy.huaweipods.smartaudio.SmartAudioResourceIdentityPolicy
 import moe.chenxy.huaweipods.utils.PodImageLoader
@@ -36,6 +38,20 @@ class PodImageProvider : ContentProvider() {
             return presentationImage(context, request)?.let {
                 ParcelFileDescriptor.open(it, ParcelFileDescriptor.MODE_READ_ONLY)
             }
+        }
+        if (uri.pathSegments.firstOrNull() == "animation") {
+            if (!PodImageProviderAccessPolicy.mayOpenImage(callingPackages)) {
+                throw SecurityException("Caller is not an active HuaweiPods animation scope")
+            }
+            val segments = uri.pathSegments
+            if (segments.size != 4) return null
+            val file = OfficialPodAnimationCache.openVerifiedVideoFile(
+                context = context,
+                modelId = segments[1],
+                subModelId = segments[2],
+                slot = segments[3],
+            ) ?: return null
+            return ParcelFileDescriptor.open(file, ParcelFileDescriptor.MODE_READ_ONLY)
         }
         if (!PodImageProviderAccessPolicy.mayOpenImage(callingPackages)) {
             throw SecurityException("Caller is not an active HuaweiPods image scope")
@@ -88,6 +104,9 @@ class PodImageProvider : ContentProvider() {
     }
 
     override fun call(method: String, arg: String?, extras: Bundle?): Bundle? {
+        if (method == PROVIDER_METHOD_RESOLVE_ANIMATION) {
+            return resolveAnimation(extras)
+        }
         if (method != SmartAudioImageCache.PROVIDER_METHOD_RECORD_IDENTITY) {
             return super.call(method, arg, extras)
         }
@@ -128,8 +147,73 @@ class PodImageProvider : ContentProvider() {
         }
     }
 
+    private fun resolveAnimation(extras: Bundle?): Bundle {
+        val unavailable = Bundle().apply { putBoolean(RESULT_ANIMATION_READY, false) }
+        val context = context ?: return unavailable
+        if (!PodImageProviderAccessPolicy.mayOpenImage(resolveCallingPackages(context))) {
+            return unavailable
+        }
+        val address = extras?.getString(EXTRA_ADDRESS)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return unavailable
+        val routeName = extras.getString(EXTRA_ROUTE)?.trim()?.takeIf { it.isNotEmpty() }
+            ?: return unavailable
+        val route = runCatching { HuaweiDeviceRoute.valueOf(routeName) }.getOrNull()
+            ?.takeIf { it != HuaweiDeviceRoute.UNSUPPORTED }
+            ?: return unavailable
+        val dark = extras.getBoolean(EXTRA_DARK, false)
+        val prefs = context.getSharedPreferences(ConfigManager.PREFS_NAME, Context.MODE_PRIVATE)
+        if (!PodImagePrefs.find(prefs, address)?.boxImagePath.isNullOrBlank()) {
+            return unavailable
+        }
+        val identity = OfficialPodAnimationCache.resolveIdentityForRoute(prefs, address, route)
+            ?: return unavailable
+        if (!OfficialPodAnimationCache.isReady(context, identity)) {
+            runCatching { SmartAudioImageCache.request(context, identity) }
+        }
+        val descriptor = OfficialPodAnimationCache.loadDescriptor(context, identity, dark)
+            ?: return unavailable
+        fun animationUri(slot: String): String = Uri.Builder()
+            .scheme("content")
+            .authority(PodImagePrefs.AUTHORITY)
+            .appendPath("animation")
+            .appendPath(descriptor.modelId)
+            .appendPath(descriptor.subModelId)
+            .appendPath(slot)
+            .build()
+            .toString()
+        val sessionKey = "${descriptor.modelId}_${descriptor.subModelId}_${descriptor.openingSlot}_${descriptor.loopSlot.orEmpty()}_$dark"
+        return Bundle().apply {
+            putBoolean(RESULT_ANIMATION_READY, true)
+            putString(RESULT_SESSION_KEY, sessionKey)
+            putString(RESULT_OPENING_URI, animationUri(descriptor.openingSlot))
+            descriptor.loopSlot?.let { putString(RESULT_LOOP_URI, animationUri(it)) }
+            putBoolean(RESULT_TRANSPARENT, descriptor.transparent)
+            putFloat(RESULT_BOUNDS_LEFT, descriptor.contentBounds.left)
+            putFloat(RESULT_BOUNDS_TOP, descriptor.contentBounds.top)
+            putFloat(RESULT_BOUNDS_RIGHT, descriptor.contentBounds.right)
+            putFloat(RESULT_BOUNDS_BOTTOM, descriptor.contentBounds.bottom)
+        }
+    }
+
     override fun getType(uri: Uri): String {
         val context = context ?: return "image/*"
+        if (uri.pathSegments.firstOrNull() == "animation") {
+            val segments = uri.pathSegments
+            if (segments.size == 4) {
+                val callingPackages = resolveCallingPackages(context)
+                if (PodImageProviderAccessPolicy.mayOpenImage(callingPackages) &&
+                    OfficialPodAnimationCache.openVerifiedVideoFile(
+                        context = context,
+                        modelId = segments[1],
+                        subModelId = segments[2],
+                        slot = segments[3],
+                    ) != null
+                ) {
+                    return "video/mp4"
+                }
+            }
+            return "application/octet-stream"
+        }
         if (uri.pathSegments.firstOrNull() == "device") {
             val callingPackages = resolveCallingPackages(context)
             if (!PodImageProviderAccessPolicy.mayOpenPresentationImage(callingPackages, isSystemCaller(context))) {
@@ -190,5 +274,18 @@ class PodImageProvider : ContentProvider() {
 
     companion object {
         private val presentationImageLock = Any()
+        const val PROVIDER_METHOD_RESOLVE_ANIMATION = "resolve_pod_animation"
+        const val EXTRA_ADDRESS = "address"
+        const val EXTRA_ROUTE = "route"
+        const val EXTRA_DARK = "dark"
+        const val RESULT_ANIMATION_READY = "ready"
+        const val RESULT_SESSION_KEY = "session_key"
+        const val RESULT_OPENING_URI = "opening_uri"
+        const val RESULT_LOOP_URI = "loop_uri"
+        const val RESULT_TRANSPARENT = "transparent"
+        const val RESULT_BOUNDS_LEFT = "bounds_left"
+        const val RESULT_BOUNDS_TOP = "bounds_top"
+        const val RESULT_BOUNDS_RIGHT = "bounds_right"
+        const val RESULT_BOUNDS_BOTTOM = "bounds_bottom"
     }
 }

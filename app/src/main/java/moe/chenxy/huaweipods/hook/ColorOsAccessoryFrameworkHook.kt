@@ -7,20 +7,39 @@ import android.content.Context
 import android.content.ContextWrapper
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.res.Configuration
 import android.content.res.Resources
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Outline
+import android.graphics.RectF
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
 import android.net.Uri
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.view.MotionEvent
 import android.view.View
+import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.RelativeLayout
 import moe.chenxy.huaweipods.BuildConfig
 import moe.chenxy.huaweipods.R
+import moe.chenxy.huaweipods.config.PodImageProvider
+import moe.chenxy.huaweipods.smartaudio.PodAnimationMediaSource
+import moe.chenxy.huaweipods.smartaudio.PodAnimationPlaylist
+import moe.chenxy.huaweipods.smartaudio.SmartAudioImageCache
+import moe.chenxy.huaweipods.ui.components.PodAnimationView
 import moe.chenxy.huaweipods.utils.ModuleResourceResolver
 import moe.chenxy.huaweipods.utils.miuiStrongToast.data.HuaweiPodsAction
 import java.util.WeakHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicInteger
 
 internal fun shouldSuppressColorOsPopupClose(
     isHuaweiPodsCard: Boolean,
@@ -48,6 +67,11 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
     private val automaticCloseSuppressed = WeakHashMap<Any, Boolean>()
     private val lastUserTouchElapsed = WeakHashMap<Any, Long>()
     private val latestPopupCards = WeakHashMap<Any, PopupCard>()
+    private val attachedAnimations = WeakHashMap<ImageView, AttachedPopupAnimation>()
+    private val attachedAnimationCount = AtomicInteger(0)
+    private val animationExecutorLock = Any()
+    @Volatile
+    private var animationExecutor: ExecutorService? = null
     private val userClickDepth = ThreadLocal<Int>()
     private val registrationLock = Any()
     @Volatile
@@ -60,9 +84,14 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
     private var popupImageFileName: String? = null
     @Volatile
     private var popupFallbackDrawableName: String? = null
+    @Volatile
+    private var popupDeviceAddress: String? = null
+    @Volatile
+    private var popupDeviceRoute: String? = null
 
     override fun onHook() {
         hookPopupImageResources()
+        hookPopupAnimationViews()
         hookUserClicks()
         runCatching {
             val activityClass = findClass(DIALOG_ACTIVITY)
@@ -91,6 +120,17 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
                 }
             }.onFailure {
                 Log.w("HuaweiPods", "ColorOS Quick Connect onNewIntent hook unavailable", it)
+            }
+            runCatching {
+                val onDestroy = activityClass.getDeclaredMethod("onDestroy").apply {
+                    isAccessible = true
+                }
+                hookBefore(onDestroy) {
+                    val activity = instance ?: return@hookBefore
+                    releasePopupAnimationsForActivity(activity)
+                }
+            }.onFailure {
+                Log.w("HuaweiPods", "ColorOS Quick Connect onDestroy animation cleanup unavailable", it)
             }
             runCatching {
                 val dispatchTouchEvent = activityClass.getMethod(
@@ -172,6 +212,13 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
         accessoryContext = null
         popupImageFileName = null
         popupFallbackDrawableName = null
+        popupDeviceAddress = null
+        popupDeviceRoute = null
+        releaseAllPopupAnimations()
+        synchronized(animationExecutorLock) {
+            animationExecutor?.shutdownNow()
+            animationExecutor = null
+        }
         synchronized(automaticCloseSuppressed) { automaticCloseSuppressed.clear() }
         synchronized(lastUserTouchElapsed) { lastUserTouchElapsed.clear() }
         synchronized(latestPopupCards) { latestPopupCards.clear() }
@@ -253,6 +300,8 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
         // 本次其它厂商的卡片上（图片替换按资源 id 命中，不看卡片身份）。
         popupImageFileName = null
         popupFallbackDrawableName = null
+        popupDeviceAddress = null
+        popupDeviceRoute = null
         val card = readPopupCardFromIntent(intent)
         synchronized(latestPopupCards) {
             if (card != null) {
@@ -266,6 +315,10 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
                 ColorOsAccessoryPopupBridge.popupImageFileNameFromMarker(card?.packageName)
             popupFallbackDrawableName =
                 ColorOsAccessoryPopupBridge.popupFallbackDrawableFromMarker(card?.packageName)
+            popupDeviceAddress =
+                ColorOsAccessoryPopupBridge.popupDeviceAddressFromMarker(card?.packageName)
+            popupDeviceRoute =
+                ColorOsAccessoryPopupBridge.popupDeviceRouteFromMarker(card?.packageName)
         }
     }
 
@@ -459,9 +512,298 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
         }
     }
 
+    private class HuaweiPopupImageDrawable(
+        resources: Resources,
+        bitmap: Bitmap,
+        val deviceAddress: String?,
+        val deviceRoute: String?,
+    ) : BitmapDrawable(resources, bitmap)
+
+    private class AttachedPopupAnimation(
+        val requestKey: String,
+        val imageView: ImageView,
+        var animationView: PodAnimationView? = null,
+        var pendingPlaylist: PodAnimationPlaylist? = null,
+        var attachListener: View.OnAttachStateChangeListener? = null,
+        @Volatile var released: Boolean = false,
+        @Volatile var ready: Boolean = false,
+        @Volatile var failed: Boolean = false,
+    )
+
+    private fun hookPopupAnimationViews() {
+        runCatching {
+            val setImageDrawable = ImageView::class.java.getDeclaredMethod(
+                "setImageDrawable",
+                Drawable::class.java,
+            ).apply { isAccessible = true }
+            hookAfter(setImageDrawable) {
+                val imageView = instance as? ImageView ?: return@hookAfter
+                val drawable = args.firstOrNull() as? Drawable
+                if (drawable !is HuaweiPopupImageDrawable) {
+                    if (attachedAnimationCount.get() == 0) return@hookAfter
+                    val stale = synchronized(attachedAnimations) {
+                        if (attachedAnimations.containsKey(imageView)) {
+                            attachedAnimations.remove(imageView)
+                        } else {
+                            null
+                        }
+                    } ?: return@hookAfter
+                    attachedAnimationCount.decrementAndGet()
+                    disposeAttachedAnimation(stale)
+                    return@hookAfter
+                }
+                attachPopupAnimation(imageView, drawable)
+            }
+        }.onFailure {
+            Log.w("HuaweiPods-animation", "ColorOS popup animation view hook unavailable", it)
+        }
+    }
+
+    private fun attachPopupAnimation(imageView: ImageView, drawable: HuaweiPopupImageDrawable) {
+        val address = drawable.deviceAddress ?: return
+        val route = drawable.deviceRoute ?: return
+        val dark = (imageView.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+            Configuration.UI_MODE_NIGHT_YES
+        val requestKey = "$address|$route|$dark"
+        val existing = synchronized(attachedAnimations) { attachedAnimations[imageView] }
+        if (existing != null && !existing.released && existing.requestKey == requestKey) {
+            if (existing.ready) imageView.alpha = 0f
+            return
+        }
+        if (existing != null) {
+            removeAndDisposeAttachedAnimation(imageView, existing)
+        }
+        val entry = AttachedPopupAnimation(requestKey = requestKey, imageView = imageView)
+        val listener = object : View.OnAttachStateChangeListener {
+            override fun onViewAttachedToWindow(view: View) {
+                val pending = entry.pendingPlaylist ?: return
+                if (entry.released || !isCurrentAttachedAnimation(imageView, entry) || entry.animationView != null) {
+                    return
+                }
+                entry.pendingPlaylist = null
+                mountPopupAnimationView(imageView, entry, pending)
+            }
+            override fun onViewDetachedFromWindow(view: View) {
+                removeAndDisposeAttachedAnimation(imageView, entry)
+            }
+        }
+        entry.attachListener = listener
+        imageView.addOnAttachStateChangeListener(listener)
+        synchronized(attachedAnimations) {
+            attachedAnimations[imageView] = entry
+        }
+        attachedAnimationCount.incrementAndGet()
+
+        val resolver = (imageView.context.applicationContext ?: imageView.context).contentResolver
+        val extras = Bundle().apply {
+            putString(PodImageProvider.EXTRA_ADDRESS, address)
+            putString(PodImageProvider.EXTRA_ROUTE, route)
+            putBoolean(PodImageProvider.EXTRA_DARK, dark)
+        }
+        runCatching {
+            obtainAnimationExecutor().execute {
+                val playlist = resolvePopupAnimationPlaylist(resolver, extras)
+                imageView.post {
+                    if (entry.released || !isCurrentAttachedAnimation(imageView, entry)) {
+                        return@post
+                    }
+                    if (playlist == null) {
+                        entry.failed = true
+                        return@post
+                    }
+                    if (imageView.isAttachedToWindow) {
+                        mountPopupAnimationView(imageView, entry, playlist)
+                    } else {
+                        entry.pendingPlaylist = playlist
+                    }
+                }
+            }
+        }.onFailure {
+            entry.failed = true
+            Log.w("HuaweiPods-animation", "Failed to schedule ColorOS popup animation", it)
+        }
+    }
+
+    private fun resolvePopupAnimationPlaylist(
+        resolver: android.content.ContentResolver,
+        extras: Bundle,
+    ): PodAnimationPlaylist? = runCatching {
+        val response = resolver.call(
+            SmartAudioImageCache.providerUri,
+            PodImageProvider.PROVIDER_METHOD_RESOLVE_ANIMATION,
+            null,
+            extras,
+        ) ?: return@runCatching null
+        if (!response.getBoolean(PodImageProvider.RESULT_ANIMATION_READY, false)) {
+            return@runCatching null
+        }
+        val openingUri = response.getString(PodImageProvider.RESULT_OPENING_URI)
+            ?.takeIf(String::isNotBlank)
+            ?.let(Uri::parse)
+            ?: return@runCatching null
+        val loopUri = response.getString(PodImageProvider.RESULT_LOOP_URI)
+            ?.takeIf(String::isNotBlank)
+            ?.let(Uri::parse)
+        val transparent = response.getBoolean(PodImageProvider.RESULT_TRANSPARENT, true)
+        val bounds = RectF(
+            response.getFloat(PodImageProvider.RESULT_BOUNDS_LEFT, 0f).coerceIn(0f, 1f),
+            response.getFloat(PodImageProvider.RESULT_BOUNDS_TOP, 0f).coerceIn(0f, 1f),
+            response.getFloat(PodImageProvider.RESULT_BOUNDS_RIGHT, 1f).coerceIn(0f, 1f),
+            response.getFloat(PodImageProvider.RESULT_BOUNDS_BOTTOM, 1f).coerceIn(0f, 1f),
+        )
+        val safeBounds = if (bounds.left < bounds.right && bounds.top < bounds.bottom) bounds
+        else RectF(0f, 0f, 1f, 1f)
+        PodAnimationPlaylist(
+            opening = PodAnimationMediaSource.ContentUri(openingUri),
+            loop = loopUri?.let(PodAnimationMediaSource::ContentUri),
+            transparent = transparent,
+            contentBounds = safeBounds,
+        )
+    }.onFailure {
+        Log.w("HuaweiPods-animation", "Unable to resolve ColorOS popup animation", it)
+    }.getOrNull()
+
+    private fun mountPopupAnimationView(
+        imageView: ImageView,
+        entry: AttachedPopupAnimation,
+        playlist: PodAnimationPlaylist,
+    ) {
+        val parent = imageView.parent as? ViewGroup ?: run {
+            entry.failed = true
+            return
+        }
+        val layoutParams = when {
+            parent is RelativeLayout && imageView.id != View.NO_ID -> {
+                val density = imageView.resources.displayMetrics.density
+                val marginPx = (16f * density).toInt()
+                val maxWidthPx = (268f * density).toInt()
+                val containerWidth = if (parent.width > 0) parent.width else imageView.resources.displayMetrics.widthPixels
+                val availableWidthPx = (containerWidth - marginPx * 2).coerceAtLeast(imageView.width)
+                val widthPx = minOf(maxWidthPx, availableWidthPx).coerceAtLeast(imageView.width)
+                RelativeLayout.LayoutParams(widthPx, 0).apply {
+                    addRule(RelativeLayout.ALIGN_TOP, imageView.id)
+                    addRule(RelativeLayout.ALIGN_BOTTOM, imageView.id)
+                    addRule(RelativeLayout.CENTER_HORIZONTAL)
+                }
+            }
+            parent is FrameLayout -> imageView.layoutParams
+            else -> {
+                entry.failed = true
+                return
+            }
+        }
+        val animationView = PodAnimationView(
+            context = imageView.context,
+            playlist = playlist,
+            onReady = {
+                if (!entry.released && isCurrentAttachedAnimation(imageView, entry)) {
+                    entry.ready = true
+                    imageView.alpha = 0f
+                    Log.i("HuaweiPods-animation", "ColorOS popup animation ready key=${entry.requestKey}")
+                }
+            },
+            onFailure = {
+                if (!entry.released && isCurrentAttachedAnimation(imageView, entry)) {
+                    entry.failed = true
+                    imageView.alpha = 1f
+                    entry.animationView?.let { view ->
+                        view.release()
+                        (view.parent as? ViewGroup)?.removeView(view)
+                    }
+                    entry.animationView = null
+                }
+            },
+        ).apply {
+            isClickable = false
+            isFocusable = false
+            if (!playlist.transparent) {
+                val radiusPx = 16f * imageView.resources.displayMetrics.density
+                outlineProvider = object : ViewOutlineProvider() {
+                    override fun getOutline(view: View, outline: Outline) {
+                        outline.setRoundRect(0, 0, view.width, view.height, radiusPx)
+                    }
+                }
+                clipToOutline = true
+            }
+        }
+        entry.animationView = animationView
+        val targetIndex = (parent.indexOfChild(imageView) + 1).coerceIn(0, parent.childCount)
+        parent.addView(animationView, targetIndex, layoutParams)
+        animationView.setPlaying(true)
+    }
+
+    private fun isCurrentAttachedAnimation(imageView: ImageView, entry: AttachedPopupAnimation): Boolean =
+        synchronized(attachedAnimations) { attachedAnimations[imageView] === entry }
+
+    private fun removeAndDisposeAttachedAnimation(imageView: ImageView, entry: AttachedPopupAnimation) {
+        val removed = synchronized(attachedAnimations) {
+            if (attachedAnimations[imageView] === entry) {
+                attachedAnimations.remove(imageView)
+                true
+            } else {
+                false
+            }
+        }
+        if (removed) attachedAnimationCount.decrementAndGet()
+        disposeAttachedAnimation(entry)
+    }
+
+    private fun releasePopupAnimationsForActivity(activity: Any) {
+        val entries = synchronized(attachedAnimations) {
+            val matched = attachedAnimations.entries.filter { (view, _) ->
+                view.context.findActivity() === activity
+            }
+            matched.forEach { (view, _) ->
+                attachedAnimations.remove(view)
+                attachedAnimationCount.decrementAndGet()
+            }
+            matched.map { it.value }
+        }
+        entries.forEach(::disposeAttachedAnimation)
+    }
+
+    private fun releaseAllPopupAnimations() {
+        val entries = synchronized(attachedAnimations) {
+            val all = attachedAnimations.values.toList()
+            attachedAnimations.clear()
+            attachedAnimationCount.set(0)
+            all
+        }
+        entries.forEach(::disposeAttachedAnimation)
+    }
+
+    private fun disposeAttachedAnimation(entry: AttachedPopupAnimation) {
+        if (entry.released) return
+        entry.released = true
+        val cleanup = Runnable {
+            entry.pendingPlaylist = null
+            entry.attachListener?.let { entry.imageView.removeOnAttachStateChangeListener(it) }
+            entry.attachListener = null
+            entry.animationView?.let { view ->
+                runCatching { view.release() }
+                runCatching { (view.parent as? ViewGroup)?.removeView(view) }
+            }
+            entry.animationView = null
+            entry.imageView.alpha = 1f
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            cleanup.run()
+        } else {
+            Handler(Looper.getMainLooper()).post(cleanup)
+        }
+    }
+
+    private fun obtainAnimationExecutor(): ExecutorService = synchronized(animationExecutorLock) {
+        animationExecutor?.takeUnless { it.isShutdown } ?: Executors.newSingleThreadExecutor { runnable ->
+            Thread(runnable, "HuaweiPods-popup-anim-resolver").apply { isDaemon = true }
+        }.also { animationExecutor = it }
+    }
+
     private fun loadHuaweiPodsPopupDrawable(resources: Resources?): Drawable? {
         val context = accessoryContext ?: return null
         val targetResources = resources ?: context.resources
+        val address = popupDeviceAddress
+        val route = popupDeviceRoute
         val fileName = popupImageFileName
         if (fileName != null) {
             val cachedImage = runCatching {
@@ -475,7 +817,9 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
             }.onFailure {
                 Log.w("HuaweiPods", "ColorOS popup cached image unavailable; using bundled image", it)
             }.getOrNull()
-            if (cachedImage != null) return BitmapDrawable(targetResources, cachedImage)
+            if (cachedImage != null) {
+                return HuaweiPopupImageDrawable(targetResources, cachedImage, address, route)
+            }
         }
         return runCatching {
             val moduleResources = ModuleResourceResolver.resources(context)
@@ -486,7 +830,7 @@ object ColorOsAccessoryFrameworkHook : HookContext() {
                 ?.takeIf { it != 0 }
             val bitmap = BitmapFactory.decodeResource(moduleResources, modelDrawable ?: R.drawable.img_box)
                 ?: return@runCatching null
-            BitmapDrawable(targetResources, bitmap)
+            HuaweiPopupImageDrawable(targetResources, bitmap, address, route)
         }.onFailure {
             Log.w("HuaweiPods", "ColorOS popup bundled headset image unavailable", it)
         }.getOrNull()

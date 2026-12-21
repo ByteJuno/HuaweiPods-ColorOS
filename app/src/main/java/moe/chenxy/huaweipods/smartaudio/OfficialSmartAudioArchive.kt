@@ -27,12 +27,14 @@ internal object OfficialSmartAudioArchive {
     private const val MAX_VIDEO_BYTES = 12L * 1024L * 1024L
 
     internal val animationNames = mapOf(
-        "opening" to listOf("ear_detect_overlap.mp4"),
-        "loop" to listOf("ear_connected_success_overlap_repeat.mp4"),
-        "opening_dark" to listOf("ear_detect_overlap_dark.mp4"),
+        "opening" to listOf("ear_detect_overlap.mp4", "detect_overlap.mp4"),
+        "loop" to listOf("ear_connected_success_overlap_repeat.mp4", "connected_success_overlap_repeat.mp4"),
+        "opening_dark" to listOf("ear_detect_overlap_dark.mp4", "detect_overlap_dark.mp4"),
         "loop_dark" to listOf(
             "ear_connected_success_overlap_dark_repeat.mp4",
             "ear_connected_success_overlap_repeat_dark.mp4",
+            "connected_success_overlap_dark_repeat.mp4",
+            "connected_success_overlap_repeat_dark.mp4",
         ),
     )
 

@@ -32,12 +32,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import moe.chenxy.huaweipods.config.ConfigManager
 import moe.chenxy.huaweipods.config.PodImagePrefs
-import moe.chenxy.huaweipods.pods.HuaweiDeviceInfoRoutePolicy
 import moe.chenxy.huaweipods.pods.HuaweiDeviceRoute
 import moe.chenxy.huaweipods.smartaudio.OfficialPodAnimationCache
 import moe.chenxy.huaweipods.smartaudio.PodAnimationPlaylist
 import moe.chenxy.huaweipods.smartaudio.SmartAudioImageCache
-import moe.chenxy.huaweipods.smartaudio.SmartAudioResourceIdentityPolicy
 import moe.chenxy.huaweipods.utils.PodImageLoader
 
 @Composable
@@ -67,16 +65,7 @@ internal fun PodConnectionArtwork(
         val assets = withContext(Dispatchers.IO) {
             val fallback = runCatching { PodImageLoader.loadBoxBitmap(context, prefs, address, route) }.getOrNull()
             val preference = PodImagePrefs.find(prefs, address)
-            val latest = PodImagePrefs.latestCloudIdentities(prefs).firstOrNull {
-                it.address.equals(address, ignoreCase = true)
-            }
-            val identity = SmartAudioResourceIdentityPolicy.normalize(
-                address, latest?.modelId ?: preference?.cloudModelId,
-                latest?.subModelId ?: preference?.cloudSubModelId,
-            )?.takeIf {
-                if (route == HuaweiDeviceRoute.HUAWEI_FREEBUDS3) it.modelId == "000027"
-                else HuaweiDeviceInfoRoutePolicy.routeForModelId(it.modelId) == route
-            }
+            val identity = OfficialPodAnimationCache.resolveIdentityForRoute(prefs, address, route)
             // 用户选择了自定义主图时继续尊重该选择。
             val animation = if (identity != null && preference?.boxImagePath.isNullOrBlank()) {
                 runCatching { SmartAudioImageCache.request(context, identity) }
@@ -96,7 +85,7 @@ internal fun PodConnectionArtwork(
         playlist = assets.second
     }
 
-    Box(Modifier.widthIn(max = 240.dp).fillMaxWidth().height(200.dp).clipToBounds(), contentAlignment = Alignment.Center) {
+    Box(Modifier.widthIn(max = 268.dp).fillMaxWidth().height(200.dp).clipToBounds(), contentAlignment = Alignment.Center) {
         key(playlist) {
             var ready by remember { mutableStateOf(false) }
             var failed by remember { mutableStateOf(false) }

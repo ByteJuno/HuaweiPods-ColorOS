@@ -65,5 +65,26 @@ class HuaweiDeviceInfoRoutePolicyTest {
                 "000999",
             ),
         )
+        assertTrue(
+            HuaweiDeviceInfoRoutePolicy.isCompatible(
+                HuaweiDeviceRoute.HUAWEI_FREECLIP,
+                "00014B",
+            ),
+        )
+    }
+
+    @Test
+    fun `secondary hardware variants share route without replacing primary catalog model id`() {
+        val variants = listOf(
+            Triple("00013D", "000145", HuaweiDeviceRoute.HUAWEI_FREEBUDS5I),
+            Triple("000159", "000135", HuaweiDeviceRoute.HUAWEI_FREEBUDS4E),
+            Triple("000161", "000155", HuaweiDeviceRoute.HUAWEI_FREEBUDS6),
+            Triple("00016B", "00016D", HuaweiDeviceRoute.HUAWEI_FREEBUDS_PRO5),
+        )
+        variants.forEach { (secondary, primary, route) ->
+            assertEquals(route, HuaweiDeviceInfoRoutePolicy.routeForModelId(secondary))
+            assertTrue(HuaweiDeviceInfoRoutePolicy.isCompatible(route, secondary))
+            assertEquals(primary, HuaweiDeviceInfoRoutePolicy.modelIdForRoute(route))
+        }
     }
 }
