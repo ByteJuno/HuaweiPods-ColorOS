@@ -61,7 +61,13 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         "com.android.settingslib.media.BluetoothMediaDevice"
     private const val VOLUME_DETAIL_TYPE = 2
     private const val EXTRA_STATE_CACHED = "state_cached"
-    private const val REFRESH_MIN_INTERVAL_MS = 3_000L
+    private const val CONNECTION_RECHECK_MS = 3_500L
+    private const val MODE_STALE_AFTER_MS = 5_000L
+    private const val WRITE_VERIFY_DELAY_MS = 2_800L
+    private const val FEATURE_ANC = "anc"
+    private const val FEATURE_SPATIAL = "spatial"
+    private val connectionRechecks = mutableMapOf<String, Runnable>()
+    private val writeVerifications = mutableMapOf<String, Runnable>()
 
     private val lifecycleLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -142,6 +148,8 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         }
         synchronized(controllers) { controllers.clear() }
         synchronized(mediaRepositories) { mediaRepositories.clear() }
+        connectionRechecks.clear()
+        writeVerifications.clear()
         lastRefreshRequestMs.clear()
         store.clear()
     }
@@ -290,7 +298,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 resolved = resolved,
                 delta = ColorOsVolumeDetailDelta(deviceChanged = true, wearChanged = true),
             )
-            requestMissingModesIfNeeded(ctx, resolved)
+            requestModes(ctx, resolved, revalidate = false)
             result = null
         }
 
@@ -375,6 +383,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 codes = colorOsVolumeNoiseSupportCodes(target.route),
             )
             result = noiseModeToColorOsCode(store.get(target.address)?.ancMode)
+            refreshModeIfStale(controller, target, FEATURE_ANC)
         }
 
         before("getSpatialAudioType", String::class.java) {
@@ -390,6 +399,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 codes = colorOsVolumeSpatialSupportCodes(target.route),
             )
             result = spatialModeToColorOsCode(store.get(target.address)?.spatialMode)
+            refreshModeIfStale(controller, target, FEATURE_SPATIAL)
         }
 
         before("setNoiseReductionMode", activeDeviceClass, intType) {
@@ -425,6 +435,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                     putExtra("status", mode.broadcastStatus)
                 }
             }
+            scheduleWriteVerification(controller, target, FEATURE_ANC, nowMs)
             result = null
         }
 
@@ -441,13 +452,14 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
             }
             // 7i reports its actual mode after the write. A lost broadcast or a failed
             // transaction must never leave a speculative selection in the tile store.
+            val nowMs = SystemClock.elapsedRealtime()
             if (target.route != HuaweiDeviceRoute.HUAWEI_FREEBUDS7I) {
                 store.recordOptimisticSpatialWrite(
                     address = target.address,
                     displayName = target.displayName,
                     route = target.route,
                     mode = mode,
-                    nowMs = SystemClock.elapsedRealtime(),
+                    nowMs = nowMs,
                 )
                 postOnControllerHandler(controller) {
                     notifyCallbacks(controller, spatialChanged = true)
@@ -464,6 +476,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                     putExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE, mode.extraValue)
                 }
             }
+            scheduleWriteVerification(controller, target, FEATURE_SPATIAL, nowMs)
             result = null
         }
     }
@@ -537,7 +550,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 restoreVolumeSupport(existingSupport, expectedSupport)
             }
             setEarStateMask(controller, earMask)
-            requestMissingModesIfNeeded(ctx, resolved)
+            requestModes(ctx, resolved, revalidate = true)
             return
         }
         val newDevice = createActiveDevice(resolved.displayName, resolved.address, expectedSupport)
@@ -562,7 +575,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         postOnControllerHandler(controller) {
             if (!stopped) notifyCallbacks(controller, deviceChanged = true)
         }
-        requestMissingModesIfNeeded(ctx, resolved)
+        requestModes(ctx, resolved, revalidate = true)
     }
 
     private fun handleStateBroadcast(intent: Intent) {
@@ -581,6 +594,9 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
 
             when (HuaweiPodsAction.canonical(intent.action)) {
                 HuaweiPodsAction.ACTION_PODS_DISCONNECTED -> {
+                    connectionRechecks.remove(normalizedAddress)?.let { mainHandler.removeCallbacks(it) }
+                    cancelWriteVerification(FEATURE_ANC, normalizedAddress)
+                    cancelWriteVerification(FEATURE_SPATIAL, normalizedAddress)
                     store.onDisconnected(normalizedAddress)
                     lastRefreshRequestMs.remove("anc:$normalizedAddress")
                     lastRefreshRequestMs.remove("spatial:$normalizedAddress")
@@ -589,6 +605,18 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                 HuaweiPodsAction.ACTION_PODS_CONNECTED -> {
                     val resolvedRoute = route ?: return@runCatching
                     val delta = store.onConnected(normalizedAddress, name, resolvedRoute)
+                    // Bluetooth already queries at connect. Recheck once after the profile settles.
+                    if (normalizedAddress !in connectionRechecks) {
+                        val recheck = Runnable {
+                            connectionRechecks.remove(normalizedAddress)
+                            if (stopped) return@Runnable
+                            val state = store.get(normalizedAddress) ?: return@Runnable
+                            val target = ResolvedHuaweiMediaDevice(state.address, state.displayName, state.route)
+                            requestModes(appContext, target, revalidate = true)
+                        }
+                        connectionRechecks[normalizedAddress] = recheck
+                        mainHandler.postDelayed(recheck, CONNECTION_RECHECK_MS)
+                    }
                     syncStoreUpdateToControllers(normalizedAddress, delta)
                 }
                 HuaweiPodsAction.ACTION_PODS_BATTERY_CHANGED -> {
@@ -633,6 +661,7 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                         displayName = name,
                         route = route,
                         mode = mode,
+                        nowMs = SystemClock.elapsedRealtime(),
                     )
                     syncStoreUpdateToControllers(normalizedAddress, delta)
                 }
@@ -732,35 +761,99 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         }
     }
 
-    private fun requestMissingModesIfNeeded(context: Context?, resolved: ResolvedHuaweiMediaDevice) {
+    private fun requestModes(context: Context?, resolved: ResolvedHuaweiMediaDevice, revalidate: Boolean) {
         val hostContext = context ?: return
         val existing = store.get(resolved.address)
         val now = SystemClock.elapsedRealtime()
-        if (resolved.route.supportsAnc && existing?.ancMode == null) {
-            val key = "anc:${resolved.address}"
-            val lastAt = lastRefreshRequestMs[key] ?: 0L
-            if (now - lastAt >= REFRESH_MIN_INTERVAL_MS) {
-                lastRefreshRequestMs[key] = now
-                dispatchControlBroadcast(
-                    context = hostContext,
-                    action = HuaweiPodsAction.ACTION_HUAWEI_ANC_REFRESH,
-                    address = resolved.address,
-                    route = resolved.route,
+        if (resolved.route.supportsAnc) {
+            val key = "$FEATURE_ANC:${resolved.address}"
+            if (shouldRefreshVolumeMode(
+                    revalidate, existing?.ancMode != null, existing?.lastAncWriteMs,
+                    lastRefreshRequestMs[key], now,
                 )
+            ) {
+                lastRefreshRequestMs[key] = now
+                dispatchModeRefresh(hostContext, resolved, FEATURE_ANC, force = revalidate)
             }
         }
-        if (resolved.route.supportsSpatialAudio && existing?.spatialMode == null) {
-            val key = "spatial:${resolved.address}"
-            val lastAt = lastRefreshRequestMs[key] ?: 0L
-            if (now - lastAt >= REFRESH_MIN_INTERVAL_MS) {
-                lastRefreshRequestMs[key] = now
-                dispatchControlBroadcast(
-                    context = hostContext,
-                    action = HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_REFRESH,
-                    address = resolved.address,
-                    route = resolved.route,
+        if (resolved.route.supportsSpatialAudio) {
+            val key = "$FEATURE_SPATIAL:${resolved.address}"
+            if (shouldRefreshVolumeMode(
+                    revalidate, existing?.spatialMode != null, existing?.lastSpatialWriteMs,
+                    lastRefreshRequestMs[key], now,
                 )
+            ) {
+                lastRefreshRequestMs[key] = now
+                dispatchModeRefresh(hostContext, resolved, FEATURE_SPATIAL, force = revalidate)
             }
+        }
+    }
+
+    /**
+     * 读取显示值时检查新鲜度：缓存超过 [MODE_STALE_AFTER_MS] 没有收到真机回读，
+     * 就补发一次查询，让广播回来后经 notifyCallbacks 把界面校正到耳机实际状态。
+     */
+    private fun refreshModeIfStale(controller: Any, resolved: ResolvedHuaweiMediaDevice, feature: String) {
+        if (feature == FEATURE_ANC && !resolved.route.supportsAnc) return
+        if (feature == FEATURE_SPATIAL && !resolved.route.supportsSpatialAudio) return
+        val existing = store.get(resolved.address)
+        val now = SystemClock.elapsedRealtime()
+        val key = "$feature:${resolved.address}"
+        val confirmedAt = if (feature == FEATURE_ANC) existing?.ancConfirmedAtMs else existing?.spatialConfirmedAtMs
+        val lastWriteMs = if (feature == FEATURE_ANC) existing?.lastAncWriteMs else existing?.lastSpatialWriteMs
+        if (!shouldRefreshStaleVolumeMode(confirmedAt, lastWriteMs, lastRefreshRequestMs[key], now, MODE_STALE_AFTER_MS)) {
+            return
+        }
+        val hostContext = controllerContext(controller) ?: appContext ?: return
+        lastRefreshRequestMs[key] = now
+        dispatchModeRefresh(hostContext, resolved, feature, force = false)
+    }
+
+    /** 用户刚切换后如果没等到回读确认（广播丢失或写入静默失败），乐观窗口结束后回读一次纠正界面。 */
+    private fun scheduleWriteVerification(
+        controller: Any,
+        resolved: ResolvedHuaweiMediaDevice,
+        feature: String,
+        writeRequestedAtMs: Long,
+    ) {
+        val key = "$feature:${resolved.address}"
+        cancelWriteVerification(feature, resolved.address)
+        val runnable = Runnable {
+            writeVerifications.remove(key)
+            if (stopped) return@Runnable
+            val existing = store.get(resolved.address) ?: return@Runnable
+            val confirmedAt = if (feature == FEATURE_ANC) existing.ancConfirmedAtMs else existing.spatialConfirmedAtMs
+            if (!needsWriteVerification(confirmedAt, writeRequestedAtMs)) return@Runnable
+            val hostContext = controllerContext(controller) ?: appContext ?: return@Runnable
+            lastRefreshRequestMs[key] = SystemClock.elapsedRealtime()
+            dispatchModeRefresh(hostContext, resolved, feature, force = true)
+        }
+        writeVerifications[key] = runnable
+        mainHandler.postDelayed(runnable, WRITE_VERIFY_DELAY_MS)
+    }
+
+    private fun cancelWriteVerification(feature: String, address: String) {
+        writeVerifications.remove("$feature:$address")?.let { mainHandler.removeCallbacks(it) }
+    }
+
+    private fun dispatchModeRefresh(
+        context: Context,
+        resolved: ResolvedHuaweiMediaDevice,
+        feature: String,
+        force: Boolean,
+    ) {
+        val action = if (feature == FEATURE_ANC) {
+            HuaweiPodsAction.ACTION_HUAWEI_ANC_REFRESH
+        } else {
+            HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_REFRESH
+        }
+        dispatchControlBroadcast(
+            context = context,
+            action = action,
+            address = resolved.address,
+            route = resolved.route,
+        ) {
+            if (feature == FEATURE_SPATIAL && force) putExtra("force", true)
         }
     }
 
