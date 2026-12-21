@@ -392,7 +392,7 @@ object HuaweiHfpController {
                 HuaweiPodsAction.ACTION_HUAWEI_ANC_REFRESH -> {
                     if (!targetsCurrentSession(receivedIntent, requireAddress = false)) return
                     if (currentAnc.mode.isKnown()) {
-                        sendAnc(currentAnc, cached = currentAncIsCached)
+                        sendAnc(currentAnc, cached = true)
                     }
                     if (sessionRoute.supportsAncStateReadback) {
                         requestAncState(force = true)
@@ -811,13 +811,13 @@ object HuaweiHfpController {
                 ) ?: return
                 dispatchFreeClip2SpatialModeWrite(mode)
             } else {
-                currentSpatialMode?.let(::sendHuaweiSpatialState)
+                currentSpatialMode?.let { sendHuaweiSpatialState(it, cached = true) }
                 requestFreeClip2AudioState(force = force)
             }
             return
         }
         if (!isSet) {
-            currentSpatialMode?.let(::sendHuaweiSpatialState)
+            currentSpatialMode?.let { sendHuaweiSpatialState(it, cached = true) }
             requestHuaweiSpatialState(force = force)
             return
         }
@@ -917,10 +917,11 @@ object HuaweiHfpController {
         }
     }
 
-    private fun sendHuaweiSpatialState(mode: FreeClip2SpatialAudioMode) {
-        currentSpatialMode = mode
+    private fun sendHuaweiSpatialState(mode: FreeClip2SpatialAudioMode, cached: Boolean = false) {
+        if (!cached) currentSpatialMode = mode
         val fill: Intent.() -> Unit = {
             putExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE, mode.extraValue)
+            if (cached) putExtra(EXTRA_STATE_CACHED, true)
         }
         sendAppBroadcast(HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED, fill)
         sendExternalBroadcast(HuaweiPodsAction.ACTION_HUAWEI_SPATIAL_CHANGED, fill)

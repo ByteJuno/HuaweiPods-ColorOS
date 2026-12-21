@@ -217,6 +217,25 @@ class ColorOsVolumeDetailPolicyTest {
         assertEquals(FreeClip2SpatialAudioMode.HEAD_TRACKING, store.get(addr)?.spatialMode)
         assertEquals(2_300L, store.get(addr)?.spatialConfirmedAtMs)
 
+        // Cached spatial echo must neither overwrite an optimistic write nor advance confirmation time.
+        store.recordOptimisticSpatialWrite(
+            addr, null, null, FreeClip2SpatialAudioMode.FIXED, nowMs = 2_400L,
+        )
+        val cachedSpatial = store.onSpatialChanged(
+            addr, null, null, FreeClip2SpatialAudioMode.HEAD_TRACKING, nowMs = 2_500L, cached = true,
+        )
+        assertFalse(cachedSpatial.spatialChanged)
+        assertEquals(FreeClip2SpatialAudioMode.FIXED, store.get(addr)?.spatialMode)
+        assertEquals(2_300L, store.get(addr)?.spatialConfirmedAtMs)
+
+        // Real uncached confirmation updates both spatialMode and spatialConfirmedAtMs.
+        val confirmedSpatial = store.onSpatialChanged(
+            addr, null, null, FreeClip2SpatialAudioMode.OFF, nowMs = 2_600L, cached = false,
+        )
+        assertTrue(confirmedSpatial.spatialChanged)
+        assertEquals(FreeClip2SpatialAudioMode.OFF, store.get(addr)?.spatialMode)
+        assertEquals(2_600L, store.get(addr)?.spatialConfirmedAtMs)
+
         val wearDelta = store.onBattery(
             address = addr,
             displayName = null,

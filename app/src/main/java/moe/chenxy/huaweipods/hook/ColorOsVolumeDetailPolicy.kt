@@ -204,6 +204,12 @@ internal class ColorOsVolumeDetailStateStore(
     fun activeManagedAddresses(): Set<String> = states.keys.toSet()
 
     @Synchronized
+    fun isDisconnected(address: String): Boolean {
+        val key = normalizeAddress(address) ?: return false
+        return key in disconnectedAddresses
+    }
+
+    @Synchronized
     fun seedSnapshot(
         pods: List<ColorOsPodBattery>,
         routeResolver: (String, String?) -> HuaweiDeviceRoute,
@@ -332,11 +338,17 @@ internal class ColorOsVolumeDetailStateStore(
         route: HuaweiDeviceRoute?,
         mode: FreeClip2SpatialAudioMode,
         nowMs: Long,
+        cached: Boolean = false,
     ): ColorOsVolumeDetailDelta {
         val key = normalizeAddress(address) ?: return ColorOsVolumeDetailDelta()
         disconnectedAddresses.remove(key)
         val existing = states[key]
         val resolvedRoute = route?.takeIf { it.isSupported } ?: existing?.route ?: return ColorOsVolumeDetailDelta()
+        if (cached && existing?.lastSpatialWriteMs != null &&
+            nowMs - existing.lastSpatialWriteMs in 0 until optimisticWriteWindowMs
+        ) {
+            return ColorOsVolumeDetailDelta()
+        }
         val resolvedName = displayName?.takeIf(String::isNotBlank)
             ?: existing?.displayName
             ?: resolvedRoute.displayName
@@ -344,8 +356,8 @@ internal class ColorOsVolumeDetailStateStore(
             displayName = resolvedName,
             route = resolvedRoute,
             spatialMode = mode,
-            lastSpatialWriteMs = null,
-            spatialConfirmedAtMs = nowMs,
+            lastSpatialWriteMs = if (cached) existing?.lastSpatialWriteMs else null,
+            spatialConfirmedAtMs = if (cached) existing?.spatialConfirmedAtMs else nowMs,
         )
         states[key] = updated
         return ColorOsVolumeDetailDelta(

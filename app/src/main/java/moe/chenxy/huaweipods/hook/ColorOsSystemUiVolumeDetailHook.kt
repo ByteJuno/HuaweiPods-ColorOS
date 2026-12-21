@@ -66,8 +66,8 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
     private const val WRITE_VERIFY_DELAY_MS = 2_800L
     private const val FEATURE_ANC = "anc"
     private const val FEATURE_SPATIAL = "spatial"
-    private val connectionRechecks = mutableMapOf<String, Runnable>()
-    private val writeVerifications = mutableMapOf<String, Runnable>()
+    private val connectionRechecks = ConcurrentHashMap<String, Runnable>()
+    private val writeVerifications = ConcurrentHashMap<String, Runnable>()
 
     private val lifecycleLock = Any()
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -606,15 +606,16 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                     val resolvedRoute = route ?: return@runCatching
                     val delta = store.onConnected(normalizedAddress, name, resolvedRoute)
                     // Bluetooth already queries at connect. Recheck once after the profile settles.
-                    if (normalizedAddress !in connectionRechecks) {
-                        val recheck = Runnable {
-                            connectionRechecks.remove(normalizedAddress)
-                            if (stopped) return@Runnable
-                            val state = store.get(normalizedAddress) ?: return@Runnable
+                    val recheck = object : Runnable {
+                        override fun run() {
+                            connectionRechecks.remove(normalizedAddress, this)
+                            if (stopped) return
+                            val state = store.get(normalizedAddress) ?: return
                             val target = ResolvedHuaweiMediaDevice(state.address, state.displayName, state.route)
                             requestModes(appContext, target, revalidate = true)
                         }
-                        connectionRechecks[normalizedAddress] = recheck
+                    }
+                    if (connectionRechecks.putIfAbsent(normalizedAddress, recheck) == null) {
                         mainHandler.postDelayed(recheck, CONNECTION_RECHECK_MS)
                     }
                     syncStoreUpdateToControllers(normalizedAddress, delta)
@@ -656,12 +657,14 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
                     val mode = FreeClip2SpatialAudioMode.fromExtraValue(
                         intent.getStringExtra(HuaweiPodsAction.EXTRA_HUAWEI_SPATIAL_MODE),
                     ) ?: return@runCatching
+                    val cached = intent.getBooleanExtra(EXTRA_STATE_CACHED, false)
                     val delta = store.onSpatialChanged(
                         address = normalizedAddress,
                         displayName = name,
                         route = route,
                         mode = mode,
                         nowMs = SystemClock.elapsedRealtime(),
+                        cached = cached,
                     )
                     syncStoreUpdateToControllers(normalizedAddress, delta)
                 }
@@ -817,18 +820,20 @@ internal object ColorOsSystemUiVolumeDetailHook : HookContext() {
         writeRequestedAtMs: Long,
     ) {
         val key = "$feature:${resolved.address}"
-        cancelWriteVerification(feature, resolved.address)
-        val runnable = Runnable {
-            writeVerifications.remove(key)
-            if (stopped) return@Runnable
-            val existing = store.get(resolved.address) ?: return@Runnable
-            val confirmedAt = if (feature == FEATURE_ANC) existing.ancConfirmedAtMs else existing.spatialConfirmedAtMs
-            if (!needsWriteVerification(confirmedAt, writeRequestedAtMs)) return@Runnable
-            val hostContext = controllerContext(controller) ?: appContext ?: return@Runnable
-            lastRefreshRequestMs[key] = SystemClock.elapsedRealtime()
-            dispatchModeRefresh(hostContext, resolved, feature, force = true)
+        val controllerRef = WeakReference(controller)
+        val runnable = object : Runnable {
+            override fun run() {
+                writeVerifications.remove(key, this)
+                if (stopped || store.isDisconnected(resolved.address)) return
+                val existing = store.get(resolved.address)
+                val confirmedAt = if (feature == FEATURE_ANC) existing?.ancConfirmedAtMs else existing?.spatialConfirmedAtMs
+                if (!needsWriteVerification(confirmedAt, writeRequestedAtMs)) return
+                val hostContext = controllerRef.get()?.let(::controllerContext) ?: appContext ?: return
+                lastRefreshRequestMs[key] = SystemClock.elapsedRealtime()
+                dispatchModeRefresh(hostContext, resolved, feature, force = true)
+            }
         }
-        writeVerifications[key] = runnable
+        writeVerifications.put(key, runnable)?.let { mainHandler.removeCallbacks(it) }
         mainHandler.postDelayed(runnable, WRITE_VERIFY_DELAY_MS)
     }
 
