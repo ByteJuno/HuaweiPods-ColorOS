@@ -99,7 +99,11 @@ internal object HuaweiRfcommResponseParser {
             val fields = parseFields(frame, start = 6, endExclusive = frame.size - CHECKSUM_SIZE)
             val value = IN_EAR_FIELDS.firstNotNullOfOrNull { fields[it]?.singleOrNull() }
                 ?: return@forEach
-            latestState = (value.toInt() and 0xFF) == 1
+            when (value.toInt() and 0xFF) {
+                0 -> latestState = false
+                1 -> latestState = true
+                // Unknown values are not evidence that the earbuds were removed.
+            }
         }
         return latestState
     }

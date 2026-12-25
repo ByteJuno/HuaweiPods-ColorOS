@@ -16,7 +16,9 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import androidx.core.graphics.drawable.IconCompat
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -77,6 +79,16 @@ internal fun NotificationCompat.Builder.requestColorOsLiveAlert(chipText: String
     if (Build.VERSION.SDK_INT >= 36) {
         setRequestPromotedOngoing(true)
         chipText?.let(::setShortCriticalText)
+    }
+}
+
+// ColorOS uses the notification small icon for the collapsed chip. Keep the full
+// colour image for the expanded card and let SystemUI tint the small silhouette.
+internal fun NotificationCompat.Builder.setLiveAlertDeviceIcon(image: Bitmap?) = apply {
+    if (image == null) {
+        setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+    } else {
+        setSmallIcon(IconCompat.createWithBitmap(Bitmap.createScaledBitmap(image, 96, 96, true)))
     }
 }
 
@@ -375,7 +387,7 @@ class ColorOsLiveAlertReceiver : BroadcastReceiver() {
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
         return NotificationCompat.Builder(context, CHANNEL_ID)
-            .setSmallIcon(android.R.drawable.stat_sys_data_bluetooth)
+            .setLiveAlertDeviceIcon(largeIcon)
             .setContentTitle(card.title)
             .setContentText(contentText)
             .setStyle(NotificationCompat.BigTextStyle().bigText(contentText))

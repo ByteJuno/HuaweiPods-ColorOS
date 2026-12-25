@@ -134,7 +134,6 @@ object HuaweiL2capAncController {
         device: BluetoothDevice,
         route: HuaweiDeviceRoute,
         onBattery: (BatteryParams) -> Unit,
-        onInEar: ((Boolean) -> Unit)? = null,
         onComplete: ((Boolean) -> Unit)? = null,
     ) {
         val packet = HuaweiAncPackets.batteryQuery(route) ?: run {
@@ -160,8 +159,6 @@ object HuaweiL2capAncController {
                     "Huawei battery response bytes=${response.size} parsed=${battery != null} device=${device.address}",
                 )
                 battery?.let(onBattery)
-                // 长连接上缓存的耳机主动上报会随电量回包一起读出，其中包括入耳状态。
-                HuaweiRfcommResponseParser.parseInEarState(response)?.let { onInEar?.invoke(it) }
             },
         )
     }
@@ -382,6 +379,15 @@ object HuaweiL2capAncController {
             notifyComplete(onComplete, false)
             return
         }
+        // Unsolicited wear frames share the socket with every query, not just battery reads.
+        val onWear = HuaweiHfpController.wearObserver(device.address, route)
+        fun dispatchWear(bytes: ByteArray) {
+            if (onWear == null) return
+            val worn = HuaweiRfcommResponseParser.parseInEarState(bytes) ?: return
+            mainHandler.post {
+                if (transportGeneration.isCurrent(requestGeneration)) onWear(worn)
+            }
+        }
         logInfo(appContext, "Huawei ANC enqueue $description keepSocket=$keepSocket device=${device.address}")
         runCatching {
             synchronized(submissionLock) {
@@ -420,13 +426,17 @@ object HuaweiL2capAncController {
                             // 查询前丢弃复用连接里积压的旧帧，不能把它们当成本次回读。
                             val input = currentSocket.inputStream
                             val buffer = ByteArray(1_024)
+                            val backlog = if (onWear != null) ByteArrayOutputStream() else null
                             var discarded = 0
                             while (input.available() > 0 && discarded < 65_536) {
                                 val count = input.read(buffer, 0, minOf(buffer.size, input.available()))
                                 if (count <= 0) break
+                                backlog?.write(buffer, 0, count)
                                 discarded += count
                             }
                             check(input.available() == 0) { "Huawei response backlog exceeds 64 KiB" }
+                            // Never feed buffered replies into the new query's readback.
+                            if (discarded > 0) backlog?.let { dispatchWear(it.toByteArray()) }
                             if (!shouldWrite()) throw CancellationException("Expired Huawei request before query")
                         }
                         currentSocket.outputStream.write(packet)
@@ -441,6 +451,7 @@ object HuaweiL2capAncController {
                                 responseComplete,
                             )
                             ensureCurrentTransportGeneration(requestGeneration)
+                            dispatchWear(response)
                             mainHandler.post {
                                 if (transportGeneration.isCurrent(requestGeneration)) {
                                     onResponse(response)

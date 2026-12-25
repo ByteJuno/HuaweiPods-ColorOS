@@ -81,6 +81,9 @@ class HuaweiRfcommResponseParserTest {
         assertEquals(true, HuaweiRfcommResponseParser.parseInEarState(hex("5A0006002B0308010100 00".replace(" ", ""))))
         assertEquals(false, HuaweiRfcommResponseParser.parseInEarState(hex("5A0006002B0309010000 00".replace(" ", ""))))
         assertNull(HuaweiRfcommResponseParser.parseInEarState(hex("5A0007002B2A010200001531")))
+        val unknown = hex("5A0006002B030801FF0000")
+        assertNull(HuaweiRfcommResponseParser.parseInEarState(unknown))
+        assertEquals(true, HuaweiRfcommResponseParser.parseInEarState(hex("5A0006002B030801010000") + unknown))
     }
 
     @Test

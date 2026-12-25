@@ -1706,11 +1706,6 @@ object HuaweiHfpController {
                     }
                 }
             },
-            onInEar = { inEar ->
-                if (isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
-                    updateInEarState(inEar)
-                }
-            },
             onComplete = { success ->
                 if (isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
                     batteryRequestInFlight = false
@@ -2699,6 +2694,14 @@ object HuaweiHfpController {
             putBatteryExtras(battery)
             inEar?.let { putExtra("in_ear", it) }
             if (cached) putExtra(EXTRA_STATE_CACHED, true)
+        }
+    }
+
+    internal fun wearObserver(address: String, route: HuaweiDeviceRoute): ((Boolean) -> Unit)? {
+        val generation = sessionGeneration
+        if (!isCurrentSession(generation, address, route)) return null
+        return { worn ->
+            if (isCurrentSession(generation, address, route)) updateInEarState(worn)
         }
     }
 
