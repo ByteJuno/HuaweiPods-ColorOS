@@ -408,10 +408,15 @@ object HuaweiL2capAncController {
         route: HuaweiDeviceRoute,
         deviceId: String,
         lock: Boolean,
+        stillCurrent: () -> Boolean,
         onState: (HuaweiConnectionLockState?) -> Unit,
         onComplete: ((Boolean) -> Unit)? = null,
     ) {
-        val writePacket = if (HuaweiDualDeviceController.supportsConnectionLock(route)) {
+        val deadline = android.os.SystemClock.elapsedRealtime() + 6_500L
+        fun valid() = stillCurrent() && android.os.SystemClock.elapsedRealtime() < deadline
+        val writePacket = if (HuaweiDualDeviceController.supportsConnectionLock(route) &&
+            HuaweiDualDeviceController.validLockTarget(deviceId)
+        ) {
             HuaweiDualDeviceController.buildConnectionLockPacket(deviceId, lock)
         } else {
             null
@@ -428,6 +433,8 @@ object HuaweiL2capAncController {
             packet = HuaweiDualDeviceController.connectionLockStateQueryPacket(),
             description = "connection-lock-set lock=$lock target=$deviceId",
             keepSocket = true,
+            shouldWrite = ::valid,
+            lockPrecondition = { HuaweiDualDeviceController.canChangeLock(deviceId, lock, it) },
             responseWindowMs = 1_200L,
             discardBufferedInput = true,
             writeBeforeQuery = writePacket,
@@ -436,7 +443,7 @@ object HuaweiL2capAncController {
             },
             onComplete = onComplete,
             onResponse = { response ->
-                onState(HuaweiDualDeviceController.parseConnectionLockState(response))
+                onState(if (valid()) HuaweiDualDeviceController.parseConnectionLockState(response) else null)
             },
         )
     }
@@ -516,6 +523,7 @@ object HuaweiL2capAncController {
         writeBeforeQuery: ByteArray? = null,
         allowPiggybacked2B25: Boolean = true,
         retryMissingResponse: Boolean = false,
+        lockPrecondition: ((HuaweiDualDeviceSnapshot) -> Boolean)? = null,
     ) {
         val requestGeneration = transportGeneration.snapshot()
         val appContext = context.applicationContext ?: context
@@ -589,15 +597,7 @@ object HuaweiL2capAncController {
                         ensureCurrentTransportGeneration(requestGeneration)
                         // 建链可能较慢；发送前再次拒绝被新用户操作取代的命令。
                         if (!shouldWrite()) throw CancellationException("Expired Huawei request after connect")
-                        writeBeforeQuery?.let { writePacket ->
-                            currentSocket.outputStream.write(writePacket)
-                            currentSocket.outputStream.flush()
-                            RfcommLog.d(appContext, "RFCOMM/TX", "$description write ${writePacket.toHexString()}")
-                            Thread.sleep(450L)
-                            ensureCurrentTransportGeneration(requestGeneration)
-                            if (!shouldWrite()) throw CancellationException("Expired Huawei write before readback")
-                        }
-                        if (discardBufferedInput) {
+                        fun drainInput() {
                             // 查询前丢弃复用连接里积压的旧帧，不能把它们当成本次回读。
                             val input = currentSocket.inputStream
                             val buffer = ByteArray(1_024)
@@ -612,8 +612,42 @@ object HuaweiL2capAncController {
                             check(input.available() == 0) { "Huawei response backlog exceeds 64 KiB" }
                             // Never feed buffered replies into the new query's readback.
                             if (discarded > 0) backlog?.let { dispatchPassiveState(it.toByteArray(), fromBacklog = true) }
+                            ensureCurrentTransportGeneration(requestGeneration)
                             if (!shouldWrite()) throw CancellationException("Expired Huawei request before query")
                         }
+                        // Keep the fresh device list, lock owner, write and readback in one queue item.
+                        if (lockPrecondition != null) {
+                            drainInput()
+                            currentSocket.outputStream.write(HuaweiDualDeviceController.dualDeviceListQueryPacket())
+                            currentSocket.outputStream.flush()
+                            val list = collectSocketResponse(currentSocket, 850L, null)
+                            dispatchPassiveState(list, fromBacklog = false)
+                            drainInput()
+                            currentSocket.outputStream.write(HuaweiDualDeviceController.connectionLockStateQueryPacket())
+                            currentSocket.outputStream.flush()
+                            val owner = collectSocketResponse(currentSocket, 850L) {
+                                HuaweiDualDeviceController.parseConnectionLockState(it) != null
+                            }
+                            dispatchPassiveState(owner, fromBacklog = false)
+                            val snapshot = HuaweiDualDeviceSnapshot(
+                                HuaweiDualDeviceController.parseDualDevices(list),
+                                HuaweiDualDeviceController.parseConnectionLockState(owner),
+                            )
+                            ensureCurrentTransportGeneration(requestGeneration)
+                            if (!shouldWrite() || !lockPrecondition(snapshot)) {
+                                notifyComplete(onComplete, false)
+                                return@worker
+                            }
+                        }
+                        writeBeforeQuery?.let { writePacket ->
+                            currentSocket.outputStream.write(writePacket)
+                            currentSocket.outputStream.flush()
+                            RfcommLog.d(appContext, "RFCOMM/TX", "$description write ${writePacket.toHexString()}")
+                            Thread.sleep(450L)
+                            ensureCurrentTransportGeneration(requestGeneration)
+                            if (!shouldWrite()) throw CancellationException("Expired Huawei write before readback")
+                        }
+                        if (discardBufferedInput) drainInput()
                         currentSocket.outputStream.write(packet)
                         currentSocket.outputStream.flush()
                         ensureCurrentTransportGeneration(requestGeneration)

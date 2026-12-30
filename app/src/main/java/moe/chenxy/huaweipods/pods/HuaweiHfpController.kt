@@ -137,7 +137,7 @@ object HuaweiHfpController {
     private var deviceIdentityPublished = false
     private var deviceInfoQueryUnavailableLogged = false
     private var currentDeviceInfoIdentity: HuaweiDeviceInfoIdentity? = null
-    private var sessionGeneration = 0L
+    @Volatile private var sessionGeneration = 0L
     private var freeClipSessionEpoch = 0L
     private var lowLatencyAutoApplyRequest: LowLatencyAutoApplyRequest? = null
     private var lowLatencyAppliedGeneration: Long? = null
@@ -2640,6 +2640,7 @@ object HuaweiHfpController {
             route = requestedRoute,
             deviceId = normalizedTarget,
             lock = lock,
+            stillCurrent = { isCurrentSession(requestedGeneration, requestedAddress, requestedRoute) },
             onState = { lockState ->
                 if (!isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
                     return@setConnectionLock
@@ -2650,11 +2651,7 @@ object HuaweiHfpController {
                     sendDualDeviceState(writeSuccess = false, lockConfirmed = false)
                     return@setConnectionLock
                 }
-                val confirmed = if (lock) {
-                    lockState.locked && lockState.deviceId.equals(normalizedTarget, ignoreCase = true)
-                } else {
-                    !lockState.locked || !lockState.deviceId.equals(normalizedTarget, ignoreCase = true)
-                }
+                val confirmed = HuaweiDualDeviceController.confirmsLock(normalizedTarget, lock, lockState)
                 updateConnectionLockState(lockState, broadcastAlways = false)
                 sendDualDeviceState(writeSuccess = confirmed, lockConfirmed = true)
                 Log.i(

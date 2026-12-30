@@ -10,6 +10,32 @@ import org.junit.Test
 
 class HuaweiDualDeviceControllerTest {
     @Test
+    fun `lock writes require a connected target and the correct owner`() {
+        val policy = HuaweiDualDeviceController
+        val id = "11:22:33:44:55:66"
+        val target = HuaweiDualDeviceEntry(id, "Phone", connected = true)
+        val none = HuaweiConnectionLockState(null, false)
+        val own = HuaweiConnectionLockState(id, true)
+        val other = HuaweiConnectionLockState("11:22:33:44:55:67", true)
+        val ready = HuaweiDualDeviceSnapshot(listOf(target), none)
+        assertTrue(policy.canChangeLock(id, true, ready))
+        assertFalse(policy.canChangeLock(id, true, ready.copy(lockState = null)))
+        assertFalse(policy.canChangeLock(id, true, ready.copy(lockState = other)))
+        assertFalse(policy.canChangeLock(id, true, ready.copy(devices = listOf(target.copy(connected = false)))))
+        assertFalse(policy.canChangeLock(id, false, ready.copy(lockState = other)))
+        assertTrue(policy.canChangeLock(id, false, ready.copy(lockState = own)))
+        assertFalse(policy.validLockTarget("00:00:00:00:00:00"))
+        assertFalse(policy.validLockTarget("FF:FF:FF:FF:FF:FF"))
+        assertFalse(policy.validLockTarget("02:00:00:00:00:00"))
+        assertTrue(policy.confirmsLock(id, false, none))
+        assertTrue(policy.confirmsLock(id, false, own.copy(locked = false)))
+        assertFalse(policy.confirmsLock(id, false, other))
+        assertFalse(policy.confirmsLock(id, false, other.copy(locked = false)))
+        assertFalse(policy.confirmsLock(id, true, other))
+        assertTrue(policy.confirmsLock(id, true, own))
+    }
+
+    @Test
     fun `query packets match expected framing and CRC16`() {
         assertArrayEquals(
             hex("5A0008002B3101000D0100AEEE"),

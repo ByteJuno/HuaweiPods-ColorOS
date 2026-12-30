@@ -862,7 +862,7 @@ private fun FreeClip2ConnectionLockPreference(address: String) {
                                     R.string.freeclip2_connection_lock_lock
                                 },
                             ),
-                            enabled = !loading && (entry.connected || entry.isLocked),
+                            enabled = !loading && entry.connected && (lockedId == null || entry.isLocked),
                             onClick = {
                                 loading = true
                                 context.setFreeClip2ConnectionLock(address, entry.deviceId, !entry.isLocked)

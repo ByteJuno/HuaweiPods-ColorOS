@@ -50,6 +50,20 @@ object HuaweiDualDeviceController {
 
     fun connectionLockStateQueryPacket(): ByteArray = CONNECTION_LOCK_STATE_QUERY.copyOf()
 
+    internal fun validLockTarget(id: String): Boolean =
+        normalizeUsableLocalMac(id)?.let { it != "FF:FF:FF:FF:FF:FF" } == true
+
+    internal fun canChangeLock(id: String, lock: Boolean, snapshot: HuaweiDualDeviceSnapshot): Boolean {
+        val state = snapshot.lockState ?: return false
+        if (!validLockTarget(id) || snapshot.devices.none { it.connected && it.deviceId.equals(id, true) }) {
+            return false
+        }
+        return if (lock) !state.locked else state.locked && state.deviceId.equals(id, true)
+    }
+
+    internal fun confirmsLock(id: String, lock: Boolean, state: HuaweiConnectionLockState): Boolean =
+        state.locked == lock && ((!lock && state.deviceId == null) || state.deviceId.equals(id, true))
+
     /**
      * Builds the 16-byte `2B33` lock/unlock packet:
      * `5A 00 0B 00 2B 33 <0x08 lock | 0x09 unlock> 06 <6-byte deviceId> <2-byte CRC16-XMODEM>`.
