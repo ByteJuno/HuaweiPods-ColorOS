@@ -104,6 +104,7 @@ object HuaweiHfpController {
     @Volatile
     private var currentLockedToOtherDevice = false
     private val audioRoutePolicyTracker = ColorOsAudioRoutePolicyTracker()
+    private val wearPlayback = WearPlayback()
     private var wearPollActive = false
     private var wearPollInFlight = false
     private var wearPollTickCount = 0
@@ -276,6 +277,7 @@ object HuaweiHfpController {
             lowLatencyWritePolicy.resetSession()
             freeClip2AudioStateTracker.reset()
             audioRoutePolicyTracker.reset()
+            wearPlayback.clear()
         }
         val receiverContext = context
         if (receiverRegistered && receiverContext != null) {
@@ -688,6 +690,7 @@ object HuaweiHfpController {
             lockPollInFlight = false
             dualDeviceRequestInFlight = false
             audioRoutePolicyTracker.reset()
+            wearPlayback.clear()
             currentAnc = HuaweiAncState(NoiseControlMode.UNKNOWN)
             currentAncIsCached = false
             currentAncLevel = 0
@@ -1765,6 +1768,16 @@ object HuaweiHfpController {
         }
         if (newSession) {
             bottomPopupSessionId = UUID.randomUUID().toString()
+            stopWearAndLockPolling()
+            currentDualDevices = emptyList()
+            dualDeviceRequestInFlight = false
+            audioRoutePolicyTracker.reset()
+            wearPlayback.clear()
+            currentWornCount = null
+            wearDetectionEnabled = null
+            live2B25Confirmed = false
+            currentLockedToOtherDevice = false
+            currentLockState = null
             FreeClipControlHost.reset()
             // elapsedRealtime can tie during rapid reconnect; keep the wire epoch strictly ordered.
             freeClipSessionEpoch = maxOf(SystemClock.elapsedRealtime(), freeClipSessionEpoch + 1L)
@@ -2497,6 +2510,7 @@ object HuaweiHfpController {
 
     private fun shouldKeepWearPollAlive(): Boolean {
         val currentContext = context ?: return false
+        if (wearPlayback.waiting()) return true
         val interactive = runCatching {
             currentContext.getSystemService(PowerManager::class.java)?.isInteractive == true
         }.getOrDefault(false)
@@ -2742,6 +2756,13 @@ object HuaweiHfpController {
             ),
             isMusicActive = isPlaying,
         )
+        if (wearDetectionEnabled != true || currentLockedToOtherDevice ||
+            action != WearRemoveMediaAction.PAUSE_MEDIA || !wearPlayback.waiting()
+        ) wearPlayback.clear()
+        // Capture the player while this device is still the active A2DP output.
+        if (transition.mediaCommand == WearMediaCommand.PAUSE) {
+            wearPlayback.pause(currentContext, currentDevice.address)
+        }
         if (transition.decisionChanged) {
             when (transition.decision) {
                 AudioRouteDecision.ROUTE_TO_PHONE_SEAMLESS ->
@@ -2766,20 +2787,14 @@ object HuaweiHfpController {
         val requestedGeneration = sessionGeneration
         val requestedAddress = currentDevice.address
         val requestedRoute = sessionRoute
-        when (transition.mediaCommand) {
-            WearMediaCommand.PAUSE -> MediaControl.sendPause(currentContext)
-            WearMediaCommand.RESUME -> {
-                if (transition.decisionChanged) {
-                    mainHandler.postDelayed({
-                        if (isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
-                            MediaControl.sendPlay(currentContext)
-                        }
-                    }, WEAR_RESUME_PLAY_DELAY_MS)
-                } else {
-                    MediaControl.sendPlay(currentContext)
-                }
-            }
-            WearMediaCommand.NONE -> Unit
+        if (transition.mediaCommand == WearMediaCommand.RESUME) {
+            val resume = wearPlayback.resumeAction(currentContext, requestedAddress) ?: return
+            mainHandler.postDelayed({
+                if (isCurrentSession(requestedGeneration, requestedAddress, requestedRoute) &&
+                    (currentWornCount ?: 0) > 0 && wearDetectionEnabled == true && !currentLockedToOtherDevice &&
+                    WearRemoveMediaAction.fromPrefValue(ConfigManager.wearRemoveMediaAction()) == WearRemoveMediaAction.PAUSE_MEDIA
+                ) resume.run()
+            }, if (transition.decisionChanged) WEAR_RESUME_PLAY_DELAY_MS else 0L)
         }
     }
 
