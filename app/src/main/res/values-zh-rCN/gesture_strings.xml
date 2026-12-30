@@ -2,12 +2,16 @@
 <resources>
     <string name="huawei_gesture_controls_title">手势控制</string>
     <string name="huawei_gesture_tap_section">点按手势</string>
-    <string name="huawei_gesture_swipe_section">滑动手势</string>
-    <string name="huawei_gesture_light_swipe_section">轻滑手势</string>
-    <string name="huawei_gesture_hold_section">按住手势</string>
-    <string name="huawei_gesture_pro3_long_press_section">长按手势</string>
-    <string name="huawei_gesture_pro3_pinch_section">捏合手势</string>
-    <string name="huawei_gesture_smart_wear_section">智慧佩戴</string>
+    <string name="huawei_gesture_left_ear">左耳</string>
+    <string name="huawei_gesture_right_ear">右耳</string>
+    <string name="huawei_gesture_left_side">左侧</string>
+    <string name="huawei_gesture_right_side">右侧</string>
+    <string name="huawei_gesture_double">双击</string>
+    <string name="huawei_gesture_triple">三击</string>
+    <string name="huawei_gesture_swipe">滑动</string>
+    <string name="huawei_gesture_hold">按住</string>
+    <string name="huawei_gesture_long_press">长按</string>
+    <string name="huawei_gesture_shared">双耳通用</string>
     <string name="huawei_gesture_wear_detection">佩戴检测</string>
     <string name="huawei_gesture_left_double_tap">双击左耳</string>
     <string name="huawei_gesture_right_double_tap">双击右耳</string>

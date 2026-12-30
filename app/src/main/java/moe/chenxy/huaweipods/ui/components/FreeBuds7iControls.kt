@@ -34,6 +34,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.state.ToggleableState
@@ -263,6 +264,7 @@ internal fun <T> FreeBuds7iChoicePreference(
     values: List<T>,
     label: @Composable (T) -> String,
     summaryOverride: String? = null,
+    inlineTitle: String? = null,
     @StringRes errorRes: Int = R.string.connect_failed,
     enabled: Boolean = true,
     onSelected: (T, (Boolean) -> Unit) -> Unit,
@@ -273,9 +275,17 @@ internal fun <T> FreeBuds7iChoicePreference(
     val summary = summaryOverride
         ?: selected?.let { label(it) }
         ?: stringResource(R.string.freebuds7i_state_unknown)
+    val inline = inlineTitle != null && LocalDensity.current.fontScale <= 1.2f
     ArrowPreference(
-        title = title,
-        summary = summary,
+        title = inlineTitle ?: title,
+        summary = if (inline) null else summary,
+        endActions = {
+            if (inline) Text(
+                text = summary,
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantActions,
+            )
+        },
         enabled = enabled && !pending && values.isNotEmpty(),
         holdDownState = showDialog,
         onClick = { showDialog = true },
