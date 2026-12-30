@@ -304,7 +304,13 @@ private fun LazyListScope.podControlItems(
         }
     }
 
-    if (deviceRoute.isSupported && deviceRoute != HuaweiDeviceRoute.HUAWEI_FREEBUDS6I) {
+    if (deviceRoute == HuaweiDeviceRoute.HUAWEI_FREEBUDS_NEO) {
+        item {
+            Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
+                Column { PodConnectionControls(connectedDeviceAddress, deviceRoute) }
+            }
+        }
+    } else if (deviceRoute.isSupported && deviceRoute != HuaweiDeviceRoute.HUAWEI_FREEBUDS6I) {
         item { PodConnectionControls(connectedDeviceAddress, deviceRoute) }
     }
 

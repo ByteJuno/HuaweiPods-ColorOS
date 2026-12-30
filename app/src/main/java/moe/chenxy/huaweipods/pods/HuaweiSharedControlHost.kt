@@ -109,6 +109,8 @@ internal object HuaweiSharedControlHost {
                 description = "shared-control $operation",
                 responseWindowMs = 1_500L,
                 keepSocket = true,
+                discardBufferedInput = route == HuaweiDeviceRoute.HUAWEI_FREEBUDS_NEO,
+                shouldWrite = stillCurrent,
                 responseComplete = {
                     HuaweiSharedControlPolicy.verifiedResponse(operation, it, presetId, enabled, name, gains)
                 },

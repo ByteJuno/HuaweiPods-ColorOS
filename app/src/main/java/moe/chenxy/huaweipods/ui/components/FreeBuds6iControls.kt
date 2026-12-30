@@ -145,7 +145,7 @@ internal fun PodConnectionControls(address: String, route: HuaweiDeviceRoute) {
 @Composable
 private fun PodConnectionControls(device: BluetoothDevice, route: HuaweiDeviceRoute) {
     val context = LocalContext.current
-    val is6i = route == HuaweiDeviceRoute.HUAWEI_FREEBUDS6I
+    val connectionSettings = HuaweiSharedControlPolicy.supportsConnectionSettings(route)
     var activeCodec by remember { mutableStateOf<String?>(null) }
     var codecSerial by remember { mutableIntStateOf(0) }
     var readingCodec by remember { mutableStateOf(false) }
@@ -169,7 +169,7 @@ private fun PodConnectionControls(device: BluetoothDevice, route: HuaweiDeviceRo
     fun refresh() {
         val request = ++generation
         readCodec()
-        if (!is6i) return
+        if (!connectionSettings) return
         HuaweiSharedControlClient.request(context, device, route, HuaweiSharedControlPolicy.QUALITY_READ) {
             if (active && request == generation) quality = it?.let(FreeBuds7Setting.HIGH_QUALITY::parse)
         }
@@ -179,7 +179,7 @@ private fun PodConnectionControls(device: BluetoothDevice, route: HuaweiDeviceRo
     }
 
     fun change(operation: String, enabled: Boolean) {
-        if (writing || !is6i) return
+        if (writing || !connectionSettings) return
         val request = ++generation
         codecSerial++
         readingCodec = false
@@ -214,7 +214,7 @@ private fun PodConnectionControls(device: BluetoothDevice, route: HuaweiDeviceRo
         }
     }
 
-    if (!is6i) {
+    if (!connectionSettings) {
         activeCodec?.let { codec ->
             Card(Modifier.fillMaxWidth().padding(horizontal = 12.dp)) {
                 BasicComponent(title = stringResource(R.string.freebuds6i_codec), summary = codec)

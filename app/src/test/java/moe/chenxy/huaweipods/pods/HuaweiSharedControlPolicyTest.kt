@@ -19,6 +19,20 @@ class HuaweiSharedControlPolicyTest {
     }
 
     @Test
+    fun `Neo shares only verified connection settings with 6i`() {
+        val policy = HuaweiSharedControlPolicy
+        val six = HuaweiDeviceRoute.HUAWEI_FREEBUDS6I
+        val neo = HuaweiDeviceRoute.HUAWEI_FREEBUDS_NEO
+        assertArrayEquals(policy.query(six, policy.QUALITY_READ), policy.query(neo, policy.QUALITY_READ))
+        assertArrayEquals(policy.query(six, policy.DUAL_READ), policy.query(neo, policy.DUAL_READ))
+        assertNull(policy.query(neo, policy.EQ_READ))
+        assertNull(policy.query(neo, policy.WIND_READ))
+        assertNull(policy.write(neo, policy.DUAL_READ, -1, "", emptyList(), true))
+        assertArrayEquals(policy.write(six, policy.DUAL_SET, -1, "", emptyList(), true),
+            policy.write(neo, policy.DUAL_SET, -1, "", emptyList(), true))
+    }
+
+    @Test
     fun `6i quality and dual require distinct state replies and stay off SE4`() {
         val six = HuaweiDeviceRoute.HUAWEI_FREEBUDS6I
         val policy = HuaweiSharedControlPolicy
