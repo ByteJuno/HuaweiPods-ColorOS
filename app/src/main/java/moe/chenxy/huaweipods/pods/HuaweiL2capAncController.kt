@@ -133,6 +133,7 @@ object HuaweiL2capAncController {
         context: Context,
         device: BluetoothDevice,
         route: HuaweiDeviceRoute,
+        initialRead: Boolean,
         onBattery: (BatteryParams) -> Unit,
         onComplete: ((Boolean) -> Unit)? = null,
     ) {
@@ -140,21 +141,26 @@ object HuaweiL2capAncController {
             notifyComplete(onComplete, false)
             return
         }
+        fun parse(response: ByteArray) = HuaweiRfcommResponseParser.parseBattery(
+            response,
+            includeCase = route.hasChargingCase,
+            useReportedEarbudAvailability = route.usesReportedEarbudAvailability,
+        )
+        var received = false
         enqueueWrite(
             context = context,
             device = device,
             route = route,
             packet = packet,
             description = "battery-query",
-            onComplete = onComplete,
+            onComplete = { written -> onComplete?.invoke(written && received) },
             responseWindowMs = 1_500L,
+            responseComplete = if (initialRead) ({ parse(it) != null }) else null,
+            retryMissingResponse = initialRead,
             allowPiggybacked2B25 = false,
             onResponse = { response ->
-                val battery = HuaweiRfcommResponseParser.parseBattery(
-                    response,
-                    includeCase = route.hasChargingCase,
-                    useReportedEarbudAvailability = route.usesReportedEarbudAvailability,
-                )
+                val battery = parse(response)
+                received = battery != null
                 logInfo(
                     context.applicationContext ?: context,
                     "Huawei battery response bytes=${response.size} parsed=${battery != null} device=${device.address}",
@@ -509,6 +515,7 @@ object HuaweiL2capAncController {
         discardBufferedInput: Boolean = false,
         writeBeforeQuery: ByteArray? = null,
         allowPiggybacked2B25: Boolean = true,
+        retryMissingResponse: Boolean = false,
     ) {
         val requestGeneration = transportGeneration.snapshot()
         val appContext = context.applicationContext ?: context
@@ -613,13 +620,26 @@ object HuaweiL2capAncController {
                         val hex = packet.toHexString()
                         RfcommLog.d(appContext, "RFCOMM/TX", "$description $hex")
                         if (responseWindowMs > 0L && onResponse != null) {
-                            val response = collectSocketResponse(
+                            var response = collectSocketResponse(
                                 currentSocket,
                                 responseWindowMs,
                                 responseComplete,
                             )
                             ensureCurrentTransportGeneration(requestGeneration)
                             dispatchPassiveState(response, fromBacklog = false)
+                            // A stale SPP socket may accept the initial battery query but never reply.
+                            if (retryMissingResponse && responseComplete != null && !responseComplete(response)) {
+                                closeSocket()
+                                val fresh = ensureSocket(device, requestGeneration)
+                                ensureCurrentTransportGeneration(requestGeneration)
+                                if (!shouldWrite()) throw CancellationException("Expired battery query")
+                                fresh.outputStream.write(packet)
+                                fresh.outputStream.flush()
+                                response = collectSocketResponse(fresh, responseWindowMs, responseComplete)
+                                ensureCurrentTransportGeneration(requestGeneration)
+                                dispatchPassiveState(response, fromBacklog = false)
+                                if (!responseComplete(response)) closeSocket()
+                            }
                             mainHandler.post {
                                 if (transportGeneration.isCurrent(requestGeneration)) {
                                     onResponse(response)

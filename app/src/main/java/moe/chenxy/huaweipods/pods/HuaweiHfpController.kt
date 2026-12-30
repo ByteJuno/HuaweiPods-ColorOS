@@ -53,6 +53,7 @@ object HuaweiHfpController {
     private const val TAG = "HuaweiPods-HuaweiHfp"
     private const val ANC_CONFIRM_DELAY_MS = 450L
     private const val ANC_REFRESH_MIN_INTERVAL_MS = 750L
+    private const val BATTERY_REFRESH_MIN_INTERVAL_MS = 10_000L
     private const val BACKGROUND_BATTERY_REFRESH_INTERVAL_MS = 30_000L
     /** ColorOS 的状态栏、设备空间直接读取系统电量通道，刷新更频繁才能及时反映电量变化。 */
     private const val COLOR_OS_BACKGROUND_BATTERY_REFRESH_INTERVAL_MS = 15_000L
@@ -1865,7 +1866,8 @@ object HuaweiHfpController {
         if (!sessionRoute.supportsRfcommBattery) return
         if (batteryRequestInFlight) return
         val now = SystemClock.elapsedRealtime()
-        if (now - lastBatteryRequestAt < 10_000L) return
+        val firstRequest = lastBatteryRequestAt == 0L
+        if (!firstRequest && now - lastBatteryRequestAt < BATTERY_REFRESH_MIN_INTERVAL_MS) return
         lastBatteryRequestAt = now
         val requestedAddress = currentDevice.address
         val requestedRoute = sessionRoute
@@ -1875,6 +1877,7 @@ object HuaweiHfpController {
             context = currentContext,
             device = currentDevice,
             route = requestedRoute,
+            initialRead = firstRequest && (currentBattery == null || currentBatteryIsCached),
             onBattery = { battery ->
                 if (isCurrentSession(requestedGeneration, requestedAddress, requestedRoute)) {
                     device?.let { activeDevice ->

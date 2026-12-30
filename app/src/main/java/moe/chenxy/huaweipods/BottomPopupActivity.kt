@@ -249,7 +249,6 @@ private fun BottomPopupContent(
         }
     }
     LaunchedEffect(session.id) {
-        battery = BatteryParams()
         kotlinx.coroutines.delay(AUTO_DISMISS_MS)
         close()
     }
