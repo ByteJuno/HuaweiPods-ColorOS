@@ -12,6 +12,7 @@ import android.content.Intent
 import android.content.IntentFilter
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import java.lang.reflect.Method
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicBoolean
@@ -47,6 +48,7 @@ object L2hcBluetoothHook : HookContext() {
     private val reconfigObserving = ConcurrentHashMap.newKeySet<String>()
     private val pendingReconnect = ConcurrentHashMap.newKeySet<String>()
     private val activeL2hcDevices = ConcurrentHashMap<String, Int>()
+    private val hvsRateGuard = HvsRateGuard()
     private val autoSelectPolicy = L2hcAutoSelectPolicy()
     private val internalSetCodecPreference = ThreadLocal.withInitial { false }
 
@@ -107,31 +109,92 @@ object L2hcBluetoothHook : HookContext() {
         L2hcHvsController.close()
         mainHandler.removeCallbacksAndMessages(null)
         activeL2hcDevices.clear()
+        hvsRateGuard.reset()
         autoSelectPolicy.clearAll()
         hostContext = null
         cachedA2dpService = null
     }
 
-    internal fun isDeviceUsingL2hc(address: String?): Boolean {
-        if (address.isNullOrBlank()) return false
-        return activeL2hcDevices.containsKey(address.uppercase())
+    internal fun isDeviceUsingL2hc(device: BluetoothDevice): Boolean {
+        if (!acceptingCallbacks.get() || !ConfigManager.l2hcEnabled()) return false
+        val address = device.address.uppercase()
+        if (autoSelectPolicy.isSuppressed(address)) return false
+        // The first mode change can arrive before codecConfigUpdated after a reconnect.
+        val current = runCatching { codecStatus(device)?.codecConfig }.getOrNull()
+            ?: return activeL2hcDevices.containsKey(address)
+        if (!L2hcConstants.matches(current)) {
+            activeL2hcDevices.remove(address)
+            return false
+        }
+        activeL2hcDevices[address] = highestRateHz(current.sampleRate)
+        return true
     }
 
+    internal fun isHvsRateConfirmed(address: String?): Boolean = hvsRateGuard.isConfirmed(address)
+
     internal fun syncHvsRateGuard(device: BluetoothDevice, hold48k: Boolean) {
-        val wantHz = if (hold48k) L2hcConstants.SAMPLE_RATE_48K else configuredRateHz()
+        hvsRateGuard.reset(if (hold48k) device.address else null)
+        if (hold48k) {
+            reconfigObserving.remove(device.address)
+            checkHvsRate(device)
+            return
+        }
+        val wantHz = configuredRateHz()
         L2hcNative.setRateHz(wantHz)
         runCatching {
+            if (autoSelectPolicy.isSuppressed(device.address) || activeDevice() != device) return
             val status = codecStatus(device) ?: return
             val current = status.codecConfig ?: return
             if (!L2hcConstants.matches(current)) return
             val currentHz = highestRateHz(current.sampleRate)
             if (currentHz == wantHz) return
             rateRenegoAt[device.address] = System.currentTimeMillis()
-            if (forceRateHz(device, status, wantHz)) {
+            val playing = L2hcNative.msSinceLastFrame() in 0..RECONFIG_FRAME_ALIVE_MS
+            if (forceRateHz(device, status, wantHz) && playing) {
                 observeReconfigOrReconnect(device)
             }
         }.onFailure {
             Log.w(TAG, "syncHvsRateGuard failed hold48k=$hold48k", it)
+        }
+    }
+
+    internal fun checkHvsRate(device: BluetoothDevice, playbackStarted: Boolean = false) {
+        val addr = device.address
+        val now = SystemClock.elapsedRealtime()
+        if (!hvsRateGuard.shouldRead(addr, now, playbackStarted) || !acceptingCallbacks.get() ||
+            !L2hcHvsController.isHvsControlling(addr) || !ConfigManager.l2hcEnabled()
+        ) return
+
+        val status = runCatching {
+            if (autoSelectPolicy.isSuppressed(addr) || pendingReconnect.contains(addr) ||
+                activeDevice() != device
+            ) return@runCatching null
+            codecStatus(device)?.takeIf { L2hcConstants.matches(it.codecConfig) }
+        }.getOrNull()
+        val rate = status?.codecConfig?.sampleRate
+        if (rate != null) reportHvsRate(device, rate)
+        if (rate == BluetoothCodecConfig.SAMPLE_RATE_48000) return
+        when (hvsRateGuard.afterRead(addr, now, canRequest = status != null)) {
+            HvsRateGuard.Action.WAIT -> return
+            HvsRateGuard.Action.EXHAUSTED -> {
+                Log.w(TAG, "HVS 48 kHz unconfirmed after retries addr=$addr rateBit=$rate")
+                return
+            }
+            HvsRateGuard.Action.REQUEST -> {
+                if (status == null || !L2hcHvsController.isHvsControlling(addr)) return
+                L2hcNative.setRateHz(L2hcConstants.SAMPLE_RATE_48K)
+                val sent = forceRateHz(device, status, L2hcConstants.SAMPLE_RATE_48K)
+                Log.i(TAG, "HVS requested 48 kHz addr=$addr rateBit=$rate submitted=$sent")
+            }
+        }
+    }
+
+    private fun reportHvsRate(device: BluetoothDevice, rateBits: Int) {
+        val rateHz = rateHzFromRequest(rateBits)
+        if (hvsRateGuard.observe(device.address, rateHz)) {
+            if (rateHz == L2hcConstants.SAMPLE_RATE_48K) L2hcNative.setRateHz(rateHz)
+            Log.i(TAG, "HVS link rate=$rateHz addr=${device.address}")
+            hostContext?.let(L2hcHvsController::broadcastStatus)
         }
     }
 
@@ -313,6 +376,8 @@ object L2hcBluetoothHook : HookContext() {
             rateCorrectTries.remove(addr)
             rateCorrectAt.remove(addr)
             activeL2hcDevices.remove(addr.uppercase())
+            if (L2hcHvsController.isHvsControlling(addr)) hvsRateGuard.reset()
+            L2hcHvsController.onDeviceDisconnected(addr)
             if (pendingReconnect.contains(addr)) {
                 Log.i(TAG, "reconnecting A2DP after stalled rate switch addr=$addr")
                 mainHandler.postDelayed({
@@ -328,7 +393,6 @@ object L2hcBluetoothHook : HookContext() {
                     }
                 }, 800L)
             } else {
-                L2hcHvsController.onDeviceDisconnected(addr)
                 autoSelectPolicy.onDisconnected(addr)
             }
             return
@@ -356,15 +420,22 @@ object L2hcBluetoothHook : HookContext() {
         val isL2hc = L2hcConstants.matches(current)
         val addrKey = device.address.uppercase()
         if (isL2hc) {
-            activeL2hcDevices[addrKey] = highestRateHz(current.sampleRate).takeIf { it != 0 }
-                ?: L2hcConstants.SAMPLE_RATE_48K
+            activeL2hcDevices[addrKey] = highestRateHz(current.sampleRate)
         } else {
             activeL2hcDevices.remove(addrKey)
+            if (L2hcHvsController.isHvsControlling(device.address)) hvsRateGuard.reset()
         }
         L2hcHvsController.onL2hcCodecState(device, isL2hc)
         if (!isL2hc) return
 
         hostContext?.let(::broadcastState)
+        // A stale framework rate request must not overwrite the HVS preference, even
+        // when the first or repeated callback reports the same 96 kHz configuration.
+        if (L2hcHvsController.isHvsControlling(device.address)) {
+            lastSeenRate[device.address] = current.sampleRate
+            reportHvsRate(device, current.sampleRate)
+            return
+        }
         handleRateSwitchAndCorrection(device, status, current)
     }
 
@@ -478,9 +549,10 @@ object L2hcBluetoothHook : HookContext() {
             if (prev != null && now - prev < 1500L) return
             lastSelectAt[addr] = now
 
-            val selectedBit = sampleRateBit(configuredRateHzFor(addr))
             mainHandler.post {
                 runCatching {
+                    if (autoSelectPolicy.isSuppressed(addr)) return@post
+                    val selectedBit = sampleRateBit(configuredRateHzFor(addr))
                     setCodecConfigPreference(
                         device,
                         buildCodecConfig(l2hcCandidate, selectedBit, forAutoSelect = true),
@@ -602,6 +674,7 @@ object L2hcBluetoothHook : HookContext() {
     private fun forceRateHz(device: BluetoothDevice, status: BluetoothCodecStatus, hz: Int): Boolean {
         return runCatching {
             val candidate = status.codecsSelectableCapabilities.firstOrNull { L2hcConstants.matches(it) }
+                ?: status.codecConfig?.takeIf { L2hcConstants.matches(it) }
                 ?: return false
             setCodecConfigPreference(
                 device,

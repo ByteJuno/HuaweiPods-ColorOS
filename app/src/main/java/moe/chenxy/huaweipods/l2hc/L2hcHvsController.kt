@@ -184,9 +184,14 @@ object L2hcHvsController {
     fun onL2hcCodecState(device: BluetoothDevice, isL2hc: Boolean) {
         val addr = device.address ?: return
         val name = runCatching { device.name }.getOrNull()
-        val isCandidate = HvsActivationPolicy.isVerifiedHvsRoute(targetRoute, name) ||
-            isTargetAddress(addr)
-        if (!isCandidate) return
+        // targetRoute belongs to the previous address. An unrelated device's codec
+        // callback must not inherit that FreeClip route or take over its rate guard.
+        if (!isTargetAddress(addr)) {
+            if (targetL2hcActive || !isL2hc ||
+                !HvsActivationPolicy.isVerifiedHvsRoute(HuaweiDeviceRoute.UNSUPPORTED, name)
+            ) return
+            targetRoute = HuaweiDeviceRoute.UNSUPPORTED
+        }
 
         targetDevice = device
         if (targetAddr == null || !targetAddr.equals(addr, ignoreCase = true)) {
@@ -221,6 +226,7 @@ object L2hcHvsController {
         } else if (!isL2hc) {
             stopPlaybackMonitor()
             imuPolicy.onDisconnected()
+            if (wasActive && hvsEnabled) hostContext?.let(::broadcastStatus)
         }
     }
 
@@ -232,6 +238,7 @@ object L2hcHvsController {
         targetDevice = null
         lastLocalWriteElapsedMs = -1L
         hvsDisabledIndependentSpatial = false
+        if (hvsEnabled) hostContext?.let(::broadcastStatus)
         Log.i(TAG, "HVS target disconnected addr=$address")
     }
 
@@ -266,7 +273,7 @@ object L2hcHvsController {
         onDone: (Boolean) -> Unit,
     ): Boolean {
         val name = runCatching { device.name }.getOrNull()
-        val l2hcActive = L2hcBluetoothHook.isDeviceUsingL2hc(device.address)
+        val l2hcActive = L2hcBluetoothHook.isDeviceUsingL2hc(device)
         val ready = L2hcNative.hvsProbeExternal()
         assetsReady = ready
         if (!HvsActivationPolicy.shouldRouteSpatialToHvs(route, name, l2hcActive, ready)) {
@@ -315,12 +322,16 @@ object L2hcHvsController {
         mode: FreeClip2SpatialAudioMode,
     ) {
         val name = runCatching { device.name }.getOrNull()
-        val l2hcActive = L2hcBluetoothHook.isDeviceUsingL2hc(device.address)
+        val l2hcActive = L2hcBluetoothHook.isDeviceUsingL2hc(device)
         val ready = L2hcNative.hvsProbeExternal()
         assetsReady = ready
         if (!HvsActivationPolicy.shouldRouteSpatialToHvs(route, name, l2hcActive, ready)) {
             return
         }
+        // Repeated Smart Audio reports must not restart a pending rate negotiation.
+        if (isHvsControlling(device.address) && mode == currentSpatialMode() &&
+            mode != FreeClip2SpatialAudioMode.OFF
+        ) return
         // Smart Audio 已自行通过 SPP 控制了耳机，这里只同步原生 HVS 渲染和 Hiecho 场景，避免争用通道。
         applySpatialMode(context, device, route, mode, sendRfcomm = false)
     }
@@ -342,7 +353,9 @@ object L2hcHvsController {
     fun broadcastStatus(context: Context) {
         val ready = L2hcNative.hvsProbeExternal()
         assetsReady = ready
-        val active = hvsEnabled && L2hcNative.hvsActive()
+        // Native enabled means the renderer is initialized. It bypasses non-48 kHz PCM.
+        val active = hvsEnabled && targetL2hcActive && L2hcNative.hvsActive() &&
+            L2hcBluetoothHook.isHvsRateConfirmed(targetAddr)
         val fault = L2hcNative.hvsFault()
         val faultName = L2hcNative.hvsFaultName()
         val source = L2hcNative.hvsSource()
@@ -379,7 +392,8 @@ object L2hcHvsController {
         targetDevice = device
         targetRoute = route
         targetAddr = device.address.uppercase()
-        targetL2hcActive = L2hcBluetoothHook.isDeviceUsingL2hc(device.address)
+        // Both callers verified the connection and assets before routing here.
+        targetL2hcActive = true
         hvsWearMode = HvsRoomMapper.wearingModeForRoute(route, name)
         hvsRoomIndex = HvsRoomMapper.mapRoomIndex(hvsUserRoom, hvsWearMode)
         if (enable) hvsMode = hvsCode
@@ -491,7 +505,9 @@ object L2hcHvsController {
         }
         val silenceMs = L2hcNative.msSinceLastAudible()
         val now = SystemClock.elapsedRealtime()
-        if (silenceMs in 0..AUDIBLE_ACTIVE_MS) {
+        val audible = silenceMs in 0..AUDIBLE_ACTIVE_MS
+        L2hcBluetoothHook.checkHvsRate(dev, playbackStarted = audible && !imuPolicy.isStreamActive())
+        if (audible) {
             val frameAt = (now - silenceMs).coerceAtLeast(0L)
             if (imuPolicy.setStreamActive(true, frameAt)) {
                 if (hvsMode == 1 && imuPolicy.needsFollow(now) && imuPolicy.canStartFollow()) {
