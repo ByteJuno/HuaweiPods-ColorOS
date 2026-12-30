@@ -168,6 +168,15 @@ class HuaweiSessionSafetyTest {
     }
 
     @Test
+    fun `one shot queries leave the borrowed polling socket open`() {
+        val polling = Any()
+        assertFalse(shouldReleaseRfcommSocket(keepSocket = false, previous = polling, current = polling))
+        assertTrue(shouldReleaseRfcommSocket(keepSocket = false, previous = null, current = Any()))
+        assertTrue(shouldReleaseRfcommSocket(keepSocket = false, previous = polling, current = Any()))
+        assertFalse(shouldReleaseRfcommSocket(keepSocket = true, previous = null, current = polling))
+    }
+
+    @Test
     fun `invalidating transport generation cancels every older request`() {
         val generation = HuaweiRfcommTransportGeneration()
         val firstRequest = generation.snapshot()

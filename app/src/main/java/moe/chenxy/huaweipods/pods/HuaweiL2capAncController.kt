@@ -591,6 +591,8 @@ object HuaweiL2capAncController {
                         notifyComplete(onComplete, false)
                         return@worker
                     }
+                    // Snapshot on the serial worker. A one-shot query may borrow the polling socket.
+                    val previousSocket = socket
                     runCatching {
                         logInfo(appContext, "Huawei ANC worker started $description keepSocket=$keepSocket device=${device.address}")
                         val currentSocket = ensureSocket(device, requestGeneration)
@@ -697,7 +699,7 @@ object HuaweiL2capAncController {
                         }
                         notifyComplete(onComplete, false)
                     }.onSuccess {
-                        if (!keepSocket) closeSocket()
+                        if (shouldReleaseRfcommSocket(keepSocket, previousSocket, socket)) closeSocket()
                         notifyComplete(onComplete, true, requestGeneration)
                     }
                 }
@@ -936,6 +938,9 @@ object HuaweiL2capAncController {
         }
     }
 }
+
+internal fun <T : Any> shouldReleaseRfcommSocket(keepSocket: Boolean, previous: T?, current: T?): Boolean =
+    !keepSocket && current != null && current !== previous
 
 internal class HuaweiRfcommTransportGeneration {
     private val value = AtomicLong(0L)

@@ -306,12 +306,12 @@ object ColorOsBluetoothWearGateHook : HookContext() {
         suppressNoisyIntent: Boolean,
     ) {
         val removed = runCatching {
-            a2dp.javaClass.findMethod("removeActiveDevice", Boolean::class.javaPrimitiveType!!)
-                .invoke(a2dp, suppressNoisyIntent) as? Boolean
+            requestA2dpRemoval(a2dp, suppressNoisyIntent)
         }.onFailure {
             Log.w(TAG, "A2dpService.removeActiveDevice(boolean) unavailable", it)
-        }.isSuccess
+        }.getOrDefault(false)
         if (removed) return
+        Log.w(TAG, "A2DP removal unconfirmed, trying fallback suppressNoisy=$suppressNoisyIntent")
 
         if (suppressNoisyIntent) {
             val viaOplus = runCatching {
@@ -324,8 +324,9 @@ object ColorOsBluetoothWearGateHook : HookContext() {
                     .invoke(null, defaultExt) ?: return@runCatching false
                 val wrapper = a2dpExtType.getMethod("getWrapper").invoke(extInstance)
                     ?: return@runCatching false
-                wrapper.javaClass.getMethod("removeActiveDevice").invoke(wrapper)
-                true
+                val method = wrapper.javaClass.getMethod("removeActiveDevice")
+                val result = method.invoke(wrapper)
+                method.returnType == Void.TYPE || result == true
             }.getOrDefault(false)
             if (viaOplus) return
         }
@@ -483,15 +484,22 @@ object ColorOsBluetoothWearGateHook : HookContext() {
         val upper = trimmed.uppercase(Locale.ROOT)
         return upper.takeUnless { it == ZERO_MAC || it == DUMMY_ANDROID_MAC }
     }
+}
 
-    private fun Class<*>.findMethod(name: String, vararg parameterTypes: Class<*>): Method {
-        var type: Class<*>? = this
-        while (type != null) {
-            runCatching {
-                return type.getDeclaredMethod(name, *parameterTypes).apply { isAccessible = true }
-            }
-            type = type.superclass
+internal fun requestA2dpRemoval(service: Any, suppressNoisyIntent: Boolean): Boolean {
+    // A2dpService passes !stopAudio to createA2dpInfo as suppressNoisyIntent.
+    val stopAudio = !suppressNoisyIntent
+    return service.javaClass.findMethod("removeActiveDevice", Boolean::class.javaPrimitiveType!!)
+        .invoke(service, stopAudio) == true
+}
+
+private fun Class<*>.findMethod(name: String, vararg parameterTypes: Class<*>): Method {
+    var type: Class<*>? = this
+    while (type != null) {
+        runCatching {
+            return type.getDeclaredMethod(name, *parameterTypes).apply { isAccessible = true }
         }
-        throw NoSuchMethodException(name)
+        type = type.superclass
     }
+    throw NoSuchMethodException(name)
 }
